@@ -81,10 +81,14 @@ splits plus a fitted scaler. Sizes are configurable via environment variables.
 
 ```bash
 cd phishing_agent/src
-uv run data.py                       # defaults (~80k train / 10k val / 10k test)
-# or a quick smaller build:
-PHISH_N_TRAIN=20000 PHISH_N_VAL=2000 PHISH_N_TEST=2000 uv run data.py
+uv run data.py                       # defaults (~20k train / 2k val / 2k test)
+# scale up for a stronger model once the pipeline works:
+PHISH_N_TRAIN=80000 PHISH_N_VAL=10000 PHISH_N_TEST=10000 uv run data.py
 ```
+
+A live progress bar shows rows collected per class. The first rows appear once
+the (small) shuffle buffer fills; increase `PHISH_SHUFFLE_BUFFER` for more
+randomness at the cost of a slower start.
 
 ### 3. Train the model
 
@@ -189,7 +193,8 @@ and are overridable via environment variables, e.g.:
 | Variable | Default | Meaning |
 |---|---|---|
 | `PHISH_MODEL_NAME` | `distilbert-base-uncased` | transformer encoder |
-| `PHISH_N_TRAIN` / `PHISH_N_VAL` / `PHISH_N_TEST` | 80k / 10k / 10k | subset sizes |
+| `PHISH_N_TRAIN` / `PHISH_N_VAL` / `PHISH_N_TEST` | 20k / 2k / 2k | subset sizes |
+| `PHISH_SHUFFLE_BUFFER` | 1000 | streaming shuffle buffer (bigger = slower start) |
 | `PHISH_MAX_TOKENS` | 256 | transformer sequence length |
 | `PHISH_BATCH_SIZE` | 16 | training batch size |
 | `PHISH_EPOCHS` | 3 | training epochs |

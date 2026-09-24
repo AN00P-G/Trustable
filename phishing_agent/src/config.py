@@ -31,13 +31,16 @@ MODEL_DIR = CHECKPOINT_DIR / "best"  # transformer + head + meta live here
 HF_DATASET = "phreshphish/phreshphish"
 
 # Balanced subset sizes (per the full 666k-row / 36.6 GB dataset we stream a
-# small slice). Override via environment variables for bigger training runs.
-N_TRAIN = int(os.environ.get("PHISH_N_TRAIN", "80000"))
-N_VAL = int(os.environ.get("PHISH_N_VAL", "10000"))
-N_TEST = int(os.environ.get("PHISH_N_TEST", "10000"))
+# small slice). Defaults are modest so a first run finishes quickly; scale up
+# via environment variables (e.g. PHISH_N_TRAIN=80000) once the pipeline works.
+N_TRAIN = int(os.environ.get("PHISH_N_TRAIN", "20000"))
+N_VAL = int(os.environ.get("PHISH_N_VAL", "2000"))
+N_TEST = int(os.environ.get("PHISH_N_TEST", "2000"))
 
 # Streaming shuffle buffer and per-page HTML cap (pages can be up to ~76 MB).
-SHUFFLE_BUFFER = int(os.environ.get("PHISH_SHUFFLE_BUFFER", "20000"))
+# A small buffer means the first rows stream almost immediately; a large buffer
+# would read thousands of big HTML pages before yielding anything (looks hung).
+SHUFFLE_BUFFER = int(os.environ.get("PHISH_SHUFFLE_BUFFER", "1000"))
 HTML_MAX_CHARS = int(os.environ.get("PHISH_HTML_MAX_CHARS", "2000000"))
 TEXT_MAX_CHARS = int(os.environ.get("PHISH_TEXT_MAX_CHARS", "8000"))
 

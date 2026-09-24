@@ -29,12 +29,35 @@ def _iter_split(split: str, n_per_class: int, html_max_chars: int):
     """Yield up to ``n_per_class`` phish and benign rows from a streaming split."""
     from datasets import load_dataset
 
+    try:
+        from tqdm.auto import tqdm
+    except Exception:  # pragma: no cover
+        tqdm = None
+
     ds = load_dataset(config.HF_DATASET, split=split, streaming=True)
     ds = ds.shuffle(seed=config.SEED, buffer_size=config.SHUFFLE_BUFFER)
 
     counts = {config.LABEL_PHISH: 0, config.LABEL_BENIGN: 0}
+    target = 2 * n_per_class
     seen = 0
+    kept = 0
+    print(
+        f"  streaming '{split}': filling shuffle buffer "
+        f"({config.SHUFFLE_BUFFER}) then collecting {target} rows...",
+        flush=True,
+    )
+
+    bar = tqdm(total=target, desc=f"  {split}", unit="row") if tqdm else None
     for row in ds:
+        seen += 1
+        if bar is None and seen % 200 == 0:
+            print(
+                f"    {split}: seen {seen}, kept {kept} "
+                f"(phish={counts[config.LABEL_PHISH]}, "
+                f"benign={counts[config.LABEL_BENIGN]})",
+                flush=True,
+            )
+
         label = str(row.get("label", "")).strip().lower()
         if label not in (config.LABEL_PHISH, config.LABEL_BENIGN):
             continue
@@ -57,12 +80,13 @@ def _iter_split(split: str, n_per_class: int, html_max_chars: int):
             continue
 
         counts[label] += 1
-        seen += 1
-        if seen % 1000 == 0:
-            print(
-                f"  {split}: {seen} kept "
-                f"(phish={counts[config.LABEL_PHISH]}, "
-                f"benign={counts[config.LABEL_BENIGN]})"
+        kept += 1
+        if bar is not None:
+            bar.update(1)
+            bar.set_postfix(
+                phish=counts[config.LABEL_PHISH],
+                benign=counts[config.LABEL_BENIGN],
+                seen=seen,
             )
 
         yield {
@@ -79,6 +103,9 @@ def _iter_split(split: str, n_per_class: int, html_max_chars: int):
             counts[config.LABEL_BENIGN] >= n_per_class
         ):
             break
+
+    if bar is not None:
+        bar.close()
 
 
 def _build_split(split: str, n_total: int, html_max_chars: int) -> pd.DataFrame:
