@@ -4,6 +4,7 @@
 
   const MAX_LEN = 2000;
   const MAX_LINES = 30;
+  const MAX_HTML_LEN = 2000000; // cap outerHTML sent to the phishing agent
   const STORAGE_KEY = "trustable_widget_state";
   const SESSION_KEY = "trustable_hidden_session";
 
@@ -34,6 +35,23 @@
     }
 
     return lines.join("\n").slice(0, MAX_LEN);
+  }
+
+  // Full page HTML (capped) + URL for the phishing agent.
+  function scrapePage() {
+    let html = "";
+    try {
+      html = document.documentElement
+        ? document.documentElement.outerHTML
+        : "";
+    } catch {
+      html = "";
+    }
+    return {
+      url: location.href,
+      html: html.slice(0, MAX_HTML_LEN),
+      text: scrapeText(),
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -679,6 +697,11 @@
     const isBad = prediction.toLowerCase() === "spam";
     const tone = isBad ? "bad" : "good";
     const icon = isBad ? "\u26A0\uFE0F" : "\u2713";
+    const verdictText = isBad
+      ? "Phishing"
+      : prediction.toLowerCase() === "ham"
+        ? "Safe"
+        : prediction;
 
     const score = Number(data.trust_score);
     const scorePct = Math.max(0, Math.min(100, Math.round(score * 100)));
@@ -735,7 +758,7 @@
           </svg>
           <div class="ring-center">
             <div class="ring-score ${tone}" id="tr-score">0.00</div>
-            <div class="ring-verdict ${tone}">${icon} ${escapeHtml(prediction)}</div>
+            <div class="ring-verdict ${tone}">${icon} ${escapeHtml(verdictText)}</div>
             <div class="ring-label">Trust score</div>
           </div>
         </div>
@@ -774,12 +797,12 @@
   // -------------------------------------------------------------------------
   async function classifyAndDisplay() {
     buildWidget();
-    const text = scrapeText();
+    const page = scrapePage();
 
-    if (!text) {
-      setStatus("No readable text found", "error");
+    if (!page.html && !page.text) {
+      setStatus("No page content found", "error");
       setBadge("");
-      showSkeletonMessage("No readable text was found on this page.");
+      showSkeletonMessage("No analyzable content was found on this page.");
       return;
     }
 
@@ -798,7 +821,11 @@
         const resp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({
+            url: page.url,
+            html: page.html,
+            text: page.text,
+          }),
         });
         if (!resp.ok) {
           lastErr = `${resp.status}`;

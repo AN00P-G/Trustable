@@ -1,30 +1,31 @@
 name: Multi-OS Python CI
 
-on: 
-    push:
-        branches:
-            - main
-
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
 
 jobs:
   build:
-    timeout-minutes: 5
+    timeout-minutes: 30
     runs-on: ${{ matrix.os }}
-    
+
     strategy:
       matrix:
         # Define the operating systems
         os: [ubuntu-latest, windows-latest, macos-latest]
 
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-            python-version: '3.13'
+          python-version: '3.13'
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -32,11 +33,8 @@ jobs:
       - name: Install the project
         run: uv sync --locked --all-extras --dev
 
-      - name: Run main.py with test input
-        shell: bash # I cant find any way to use powershell
-        run: | 
-          cd src
-          echo Get a free iPhone > input.txt
-          echo quit >> input.txt
-          uv run main.py < input.txt
-
+      - name: Phishing agent smoke test (features + model forward, offline)
+        shell: bash
+        run: |
+          cd phishing_agent/src
+          uv run smoke_test.py

@@ -3,3 +3,14 @@
 __pycache__/
 src/Dataset/
 src/spam.csv
+
+# Generated/merged training data (can be multi-GB) - never commit
+spam.csv
+**/spam.csv
+
+# Phishing neural-network agent artifacts
+phishing_agent/src/cache/
+phishing_agent/src/checkpoints/
+*.parquet
+*.joblib
+!Logistic regression/src/spam_pipeline.joblib

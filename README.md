@@ -1,28 +1,56 @@
 # Trustable
 
-**Trustable** is an explainable machine learning browser extension that
-classifies webpage content as spam or legitimate and shows the user exactly
-which words and phrases drove that decision. It combines a TF-IDF + Logistic
-Regression pipeline with a Flask API backend and a Chrome/Chromium extension
-frontend. Everything runs locally on your machine — no cloud service, no data
-leaving your device.
+**Trustable** is an explainable machine-learning system for **trust
+classification** of the web. The long-term goal is a multi-agent "council"
+where each agent inspects a page from its own angle and every verdict comes with
+a human-readable explanation of *why*. Everything runs locally — no cloud
+service, no data leaving your device.
+
+This repository currently ships:
+
+- **Phishing Agent (neural network)** — the first council agent. A hybrid
+  transformer + engineered-feature model trained on the
+  [phreshphish](https://huggingface.co/datasets/phreshphish/phreshphish)
+  dataset (real-world HTML + URL pairs), with live **SHAP + LIME** explanations.
+- **Legacy baseline** — the original TF-IDF + Logistic Regression spam
+  classifier, preserved under [`Logistic regression/`](Logistic%20regression/)
+  for reference and comparison.
+- **Browser extension** — a Chrome/Chromium extension with a sticky trust
+  widget that scores the current page and shows the contributing signals.
 
 ---
 
 ## How It Works
 
-On any webpage, the content script scrapes up to 2,000 characters of visible
-text and sends it to a local Flask server. The server runs the text through a
-trained pipeline and returns:
+On any webpage, the content script captures the **URL** and the page **HTML**
+(capped) and sends them to a local Flask server. The server:
 
-- **Prediction** — `spam` or `ham`
-- **Trust score** — a number from 0.0 (very suspicious) to 1.0 (very trustworthy), computed as `1 - P(spam)`
-- **Contributing features** — the specific words and phrases that most influenced the prediction, labeled as spam-leaning or ham-leaning with numeric contribution scores
+1. Extracts a shared feature representation (`features.py`): URL features
+   (length, entropy, suspicious keywords, IP host, punycode, ...) plus DOM
+   features (forms, password fields, external links/scripts, iframes, hidden
+   elements, meta-refresh, JS obfuscation cues, ...) plus cleaned visible text.
+2. Runs the **hybrid neural network** (`model.py`): a transformer branch over
+   `URL + visible text` fused with an MLP branch over the numeric features.
+3. Returns:
+   - **Prediction** — `phish` (wire label `spam`) or `benign` (wire label `ham`)
+   - **Trust score** — `1 - P(phish)`, from 0.0 (dangerous) to 1.0 (safe)
+   - **Contributing features** — the tokens *and* structural signals that most
+     drove the decision, computed with **SHAP + LIME** and labeled phish- or
+     benign-leaning.
 
-Results are shown in a **sticky widget**: a floating button that stays on
-every page (like Rakuten / Student Beans). Click it to expand a draggable
-panel with an animated trust-score ring, an animated network background, and a
-scrollable "Why this score" dropdown listing every contributing feature.
+Results appear in a floating **sticky widget** with an animated trust-score
+ring and a scrollable "Why this score" panel.
+
+```mermaid
+flowchart TD
+  cs["content.js: URL + outerHTML"] -->|"POST /classify"| parse["features.py"]
+  parse -->|"text"| tb["Transformer branch"]
+  parse -->|"numeric features"| fb["MLP branch"]
+  tb --> fuse["concat -> classifier"]
+  fb --> fuse
+  fuse --> ex["explain.py: SHAP + LIME"]
+  ex -->|"{prediction, trust_score, top_features}"| cs
+```
 
 ---
 
@@ -30,47 +58,57 @@ scrollable "Why this score" dropdown listing every contributing feature.
 
 - Python 3.13 or higher
 - [uv](https://docs.astral.sh/uv/) package manager
+- A CUDA GPU is strongly recommended for **training** (inference works on CPU)
 - Google Chrome or any Chromium-based browser (Edge, Brave, etc.)
-
-No dataset is required. A pretrained model (`src/spam_pipeline.joblib`) is
-included in the repository and loads automatically on first run.
 
 ---
 
 ## Installation
 
-### 1. Clone the repository
+### 1. Clone and install dependencies
 
 ```bash
 git clone https://github.com/AN00P-G/Trustable
 cd Trustable
-```
-
-### 2. Install Python dependencies
-
-```bash
 uv sync
 ```
 
-### 3. Start the backend server
+### 2. Build the dataset cache
+
+Streams a balanced subset of phreshphish (the full dataset is ~36.6 GB, so it is
+never downloaded wholesale), extracts features, and caches train/val/test
+splits plus a fitted scaler. Sizes are configurable via environment variables.
 
 ```bash
-cd src
+cd phishing_agent/src
+uv run data.py                       # defaults (~80k train / 10k val / 10k test)
+# or a quick smaller build:
+PHISH_N_TRAIN=20000 PHISH_N_VAL=2000 PHISH_N_TEST=2000 uv run data.py
+```
+
+### 3. Train the model
+
+```bash
+uv run train.py
+```
+
+Trains the hybrid model with mixed precision and class-weighted loss, early
+stops on validation phish-F1, and writes the best checkpoint to
+`phishing_agent/src/checkpoints/best/`.
+
+### 4. Start the backend server
+
+```bash
 uv run server.py
 ```
 
-The server starts at `http://127.0.0.1:8000` and loads the pretrained model
-instantly. No dataset or training step required.
+The server loads the trained model and serves `http://127.0.0.1:8000`.
 
-### 4. Load the browser extension
+### 5. Load the browser extension
 
 1. Open Chrome and navigate to `chrome://extensions`
-2. Enable **Developer mode** (toggle in the top-right corner)
-3. Click **Load unpacked**
-4. Select the `my_extension/` folder from this repository
-
-The Trustable icon will appear in your toolbar. The sticky widget also loads
-automatically on every page; click the toolbar icon to show/hide it.
+2. Enable **Developer mode** (top-right)
+3. Click **Load unpacked** and select the `my_extension/` folder
 
 ---
 
@@ -78,42 +116,17 @@ automatically on every page; click the toolbar icon to show/hide it.
 
 ### Browser Extension
 
-Once the extension is loaded and the server is running:
-
-- **Sticky widget** — a floating Trustable button appears in the bottom-right
-  corner of every page and automatically scrapes and classifies the page. A
-  colored badge on the button shows the verdict at a glance (green for ham,
-  red for spam).
-- **Click the button** to expand the panel with the trust-score ring and the
-  scrollable "Why this score" dropdown. Drag it anywhere; its position and
-  open/closed state are remembered.
-- **Settings gear** — next to the minimize button, choose to hide the widget
-  for 30 minutes, 2 hours, or the rest of the browser session.
-- **Toolbar icon** — click it to toggle the widget, or to bring it back after
-  hiding it.
-
-Example analysis output:
-
-```
-Predicted: spam
-Trust score: 0.08
-
-Top contributing features:
-- 'free prize'    (Spam)   contrib: 0.4821
-- 'click here'    (Spam)   contrib: 0.3109
-- 'limited time'  (Spam)   contrib: 0.2744
-- 'your account'  (Ham)    contrib: -0.1203
-- 'verify'        (Spam)   contrib: 0.0987
-```
+With the server running, the sticky widget appears on every page, sends the
+URL + HTML to the classifier, and shows the verdict (green **Safe** / red
+**Phishing**) plus a "Why this score" breakdown. Drag it anywhere; use the gear
+menu to hide it temporarily; use the toolbar icon to toggle it.
 
 ### API
-
-The server exposes a single endpoint that accepts any text:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/classify \
   -H "Content-Type: application/json" \
-  -d '{"text": "Congratulations! You have won a free iPhone. Click here to claim."}'
+  -d '{"url": "http://secure-login.evil.example/verify", "html": "<html>...</html>"}'
 ```
 
 Response:
@@ -121,84 +134,66 @@ Response:
 ```json
 {
   "prediction": "spam",
-  "trust_score": 0.04,
+  "trust_score": 0.06,
   "top_features": [
-    {"feature": "free iphone", "contribution": 0.512, "label": "Spam"},
-    {"feature": "click here",  "contribution": 0.389, "label": "Spam"},
-    {"feature": "claim",       "contribution": 0.271, "label": "Spam"}
+    {"feature": "password input fields", "contribution": 0.51, "label": "Spam"},
+    {"feature": "verify",                 "contribution": 0.34, "label": "Spam"},
+    {"feature": "forms posting off-domain","contribution": 0.29, "label": "Spam"},
+    {"feature": "uses HTTPS",             "contribution": -0.12, "label": "Ham"}
   ]
 }
 ```
 
-### Interactive CLI
+`prediction` uses wire labels `spam` (phish) / `ham` (benign) for drop-in
+compatibility with the extension UI; positive `contribution` = phish-leaning.
 
-```bash
-cd src
-uv run main.py
-```
-
-```
-Enter an SMS message to classify as spam or ham ("quit" to exit): Get a free iPhone now!
-
-SMS: Get a free iPhone now!
-Predicted: spam, Trust score: 0.06
-
-Top contributing features:
-Feature: 'free iphone', Contribution: 0.5120 --> Spam
-Feature: 'free',        Contribution: 0.3840 --> Spam
-Feature: 'iphone',      Contribution: 0.2910 --> Spam
-```
+A `{"text": "..."}`-only payload is also accepted as a fallback (numeric DOM
+features are then unavailable).
 
 ---
 
 ## Running the Benchmark
 
-The benchmark script evaluates the pretrained model against `src/test.csv`,
-an unseen balanced dataset of 4,000 messages (2,000 ham, 2,000 spam), running
-10,000 inference passes to measure accuracy and timing stability.
+Evaluates the trained model on the phreshphish test split, approximates the
+paper's low-base-rate benchmarks by resampling, and times end-to-end inference
+plus SHAP/LIME explanation latency.
 
 ```bash
-cd src
-uv run test.py
+cd phishing_agent/src
+uv run benchmark.py
 ```
-
-Expected results:
-
-| Metric | Value |
-|---|---|
-| Accuracy | 93.47% |
-| Ham F1 | 0.9382 |
-| Spam F1 | 0.9309 |
-| Spam precision | 98.88% |
-| Mean inference time | 43.73 ms per 4,000 samples |
-| Prediction consistency | True (identical across all 10,000 runs) |
 
 ---
 
-## Adding Your Own Training Data (Optional)
+## Explainability
 
-To retrain the model on custom data, create `src/Dataset/` and drop labeled
-CSV files into it. The preprocessing pipeline normalizes column names and
-labels automatically.
+Both **SHAP** and **LIME** are used and merged into a single ranked list:
 
-Supported column name formats:
+- **Text tokens** — `LimeTextExplainer` + SHAP `Text` masker over the
+  transformer branch.
+- **Numeric features** — `LimeTabularExplainer` + SHAP `KernelExplainer` over
+  the feature branch.
 
-| Column names | Example source |
-|---|---|
-| `v1`, `v2` | UCI SMS Spam Collection |
-| `label`, `text` | Generic format |
-| `category`, `message` | Alternative SMS format |
-| `email`, `label` | Email datasets |
+Because these methods are perturbation-based (and therefore multi-second on a
+neural net), sample counts are bounded in `config.py` and results are cached per
+`(url, html-hash)`. For a faster live path you can reduce the sample counts or
+disable a method via `PHISH_EXPLAIN_METHODS` (e.g. `lime` only).
 
-Supported label encodings (all mapped to `ham` or `spam` automatically):
+---
 
-| Input value | Mapped to |
-|---|---|
-| `spam`, `junk`, `phishing`, `bad`, `1` | `spam` |
-| `ham`, `not spam`, `legit`, `ok`, `0` | `ham` |
+## Configuration
 
-After adding data, restart the server. It will detect the change via MD5
-hash and retrain automatically.
+All knobs live in [`phishing_agent/src/config.py`](phishing_agent/src/config.py)
+and are overridable via environment variables, e.g.:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PHISH_MODEL_NAME` | `distilbert-base-uncased` | transformer encoder |
+| `PHISH_N_TRAIN` / `PHISH_N_VAL` / `PHISH_N_TEST` | 80k / 10k / 10k | subset sizes |
+| `PHISH_MAX_TOKENS` | 256 | transformer sequence length |
+| `PHISH_BATCH_SIZE` | 16 | training batch size |
+| `PHISH_EPOCHS` | 3 | training epochs |
+| `PHISH_EXPLAIN_METHODS` | `lime,shap` | explanation methods |
 
 ---
 
@@ -206,34 +201,28 @@ hash and retrain automatically.
 
 ```
 Trustable/
-├── src/
-│   ├── Dataset/              # place custom training CSVs here (gitignored)
-│   ├── main.py               # interactive CLI entry point
-│   ├── model.py              # pipeline training, caching, and explain()
-│   ├── preprocess.py         # CSV loading, normalization, train/test split
-│   ├── server.py             # Flask API server
-│   ├── test.py               # benchmark evaluation script
-│   ├── test.csv              # unseen benchmark dataset (4,000 samples)
-│   ├── spam_pipeline.joblib  # pretrained model (loaded automatically)
-│   └── spam_pipeline.hash    # hash of training data for cache invalidation
+├── phishing_agent/
+│   └── src/
+│       ├── config.py         # central configuration (env-overridable)
+│       ├── features.py       # URL + HTML/DOM feature extraction + text cleaning
+│       ├── data.py           # stream phreshphish, cache splits + scaler + background
+│       ├── model.py          # hybrid transformer + MLP model, Predictor, save/load
+│       ├── train.py          # GPU training loop with early stopping
+│       ├── explain.py        # unified SHAP + LIME -> top_features (cached)
+│       ├── server.py         # Flask /classify API
+│       ├── benchmark.py      # test-split + base-rate evaluation + latency
+│       └── smoke_test.py     # fast offline CI check
 ├── my_extension/
 │   ├── manifest.json         # Chrome Manifest V3 config
-│   ├── content.js            # page scraping + sticky widget UI
-│   ├── network.js            # animated network background (shared canvas)
+│   ├── content.js            # page scraping (URL + HTML) + sticky widget UI
+│   ├── network.js            # animated network background
 │   ├── background.js         # service worker: toolbar toggle + session storage
 │   └── icon.png              # extension icon
+├── Logistic regression/      # legacy TF-IDF + Logistic Regression baseline
+│   └── src/                  # main.py, model.py, preprocess.py, server.py, test.py
 ├── pyproject.toml            # Python project and dependency config
 └── uv.lock                   # locked dependency versions
 ```
-
----
-
-## Continuous Integration
-
-The repository includes a GitHub Actions workflow (`.github/workflows/test.yml`)
-that runs the CLI automatically on Ubuntu, Windows, and macOS on every push
-to `main`. This verifies that the pretrained model loads and classifies
-correctly across all three platforms without any setup beyond `uv sync`.
 
 ---
 
@@ -241,28 +230,43 @@ correctly across all three platforms without any setup beyond `uv sync`.
 
 | Component | Configuration |
 |---|---|
-| Feature extraction | TF-IDF, unigrams and bigrams, `min_df=3` |
-| Classifier | Logistic Regression, `class_weight="balanced"`, `max_iter=1000` |
-| Train/test split | 80/20, `random_state=22` |
-| Cache invalidation | MD5 hash of training CSV |
-| Serialization | joblib |
+| Text branch | transformer encoder (default `distilbert-base-uncased`), masked mean pooling |
+| Feature branch | MLP over ~33 scaled URL/DOM features |
+| Fusion | concatenate embeddings -> 2-class head (benign / phish) |
+| Training | AdamW, mixed precision, class-weighted cross-entropy, early stop on phish-F1 |
+| Explainability | SHAP + LIME (text tokens + numeric features), merged and cached |
+
+---
+
+## Roadmap: the Council
+
+The phishing agent is agent 1 of a planned multi-agent council. Future agents
+(e.g. a lexical/content agent, a sandboxed link-crawling agent that verifies
+each outbound link, and others) will each contribute an explainable signal to an
+overall trust verdict.
+
+---
+
+## Continuous Integration
+
+The GitHub Actions workflow (`.github/workflows/test.yml`) runs on Ubuntu,
+Windows, and macOS. It installs the project and runs `smoke_test.py`, which
+checks feature extraction and a model forward/save round-trip **offline** (a
+tiny randomly-initialised encoder is injected, so no weights or dataset are
+downloaded).
 
 ---
 
 ## Troubleshooting
 
-**Server not reachable from extension**
+**Server not reachable from extension** — make sure `server.py` is running on
+port 8000 before using the extension.
 
-Make sure `server.py` is running before using the extension. The server must
-be started manually.
+**No trained model found** — run `uv run data.py` then `uv run train.py` in
+`phishing_agent/src/` before starting the server.
 
-**Extension shows "Content script not ready"**
+**Out of GPU memory during training** — lower `PHISH_BATCH_SIZE` and/or
+`PHISH_MAX_TOKENS`, or switch to CPU (slower).
 
-Reload the page and try again. This can happen on pages that restrict script
-injection (e.g., the Chrome Web Store itself).
-
-**Model retrains unexpectedly on startup**
-
-This happens when `src/Dataset/` contains CSV files and their content has
-changed since the last run. Remove or empty `src/Dataset/` to always use
-the included pretrained model.
+**Explanations are slow** — reduce the SHAP/LIME sample counts in `config.py` or
+set `PHISH_EXPLAIN_METHODS=lime`.
