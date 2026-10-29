@@ -1,15 +1,16 @@
 """Flask API serving the phishing agent to the browser extension.
 
 Accepts ``{"url": ..., "html": ...}`` (preferred) or a ``{"text": ...}`` fallback
-and returns the same schema the existing extension renders::
+and returns::
 
     {
-        "prediction":   "spam" | "ham",   # phish -> spam, benign -> ham
-        "trust_score":  0.0 .. 1.0,        # 1 - P(phish)
-        "top_features": [ {"feature", "contribution", "label"} , ... ]
+        "prediction":  "phishing" | "safe",
+        "trust_score": 0.0 .. 1.0,          # 1 - P(phish)
+        "reasons": [ {"text", "strength", "direction"} , ... ]
     }
 
-positive ``contribution`` == phish-leaning (content.js negates for display).
+Each reason is a plain-English statement; ``strength`` is high/medium/low and
+``direction`` is "risky" (phishing-leaning) or "safe" (benign-leaning).
 """
 
 from __future__ import annotations
@@ -68,11 +69,17 @@ def classify():
     explainer = get_explainer()
     result = explainer.explain(url, html)
 
+    print(
+        f"[classify] url={url[:60]!r} -> {result['prediction']} "
+        f"trust={result['trust_score']:.4f} reasons={len(result['reasons'])}",
+        flush=True,
+    )
+
     return jsonify(
         {
             "prediction": result["prediction"],
             "trust_score": round(float(result["trust_score"]), 4),
-            "top_features": result["top_features"],
+            "reasons": result["reasons"],
         }
     )
 

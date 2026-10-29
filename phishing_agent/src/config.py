@@ -37,10 +37,7 @@ N_TRAIN = int(os.environ.get("PHISH_N_TRAIN", "20000"))
 N_VAL = int(os.environ.get("PHISH_N_VAL", "2000"))
 N_TEST = int(os.environ.get("PHISH_N_TEST", "2000"))
 
-# Streaming shuffle buffer and per-page HTML cap (pages can be up to ~76 MB).
-# A small buffer means the first rows stream almost immediately; a large buffer
-# would read thousands of big HTML pages before yielding anything (looks hung).
-SHUFFLE_BUFFER = int(os.environ.get("PHISH_SHUFFLE_BUFFER", "1000"))
+# Per-page HTML cap (pages can be up to ~76 MB; truncate for speed/memory).
 HTML_MAX_CHARS = int(os.environ.get("PHISH_HTML_MAX_CHARS", "2000000"))
 TEXT_MAX_CHARS = int(os.environ.get("PHISH_TEXT_MAX_CHARS", "8000"))
 
@@ -67,7 +64,12 @@ SEED = int(os.environ.get("PHISH_SEED", "22"))
 LIME_TEXT_SAMPLES = int(os.environ.get("PHISH_LIME_TEXT_SAMPLES", "200"))
 LIME_TABULAR_SAMPLES = int(os.environ.get("PHISH_LIME_TAB_SAMPLES", "500"))
 SHAP_TEXT_MAX_EVALS = int(os.environ.get("PHISH_SHAP_TEXT_EVALS", "200"))
-SHAP_KERNEL_NSAMPLES = int(os.environ.get("PHISH_SHAP_KERNEL_NSAMPLES", "200"))
+SHAP_KERNEL_NSAMPLES = int(os.environ.get("PHISH_SHAP_KERNEL_NSAMPLES", "100"))
+# SHAP KernelExplainer cost scales with background size; summarize to K centroids
+# (shap.kmeans) so we don't blow VRAM on a modest GPU.
+SHAP_BACKGROUND_K = int(os.environ.get("PHISH_SHAP_BACKGROUND_K", "10"))
+# Sub-batch size for model forward passes during explanation (bounds VRAM).
+EXPLAIN_INFER_BATCH = int(os.environ.get("PHISH_EXPLAIN_BATCH", "16"))
 EXPLAIN_TOP_K = int(os.environ.get("PHISH_EXPLAIN_TOP_K", "12"))
 # Which methods contribute to the merged explanation: any of {"lime", "shap"}.
 EXPLAIN_METHODS = tuple(
@@ -76,12 +78,19 @@ EXPLAIN_METHODS = tuple(
     if m.strip()
 )
 
-# Wire-label mapping so the existing extension UI keeps working
-# (positive contribution == phish-leaning, matching the old server convention).
+# Dataset labels (phreshphish) vs. the verdict shown to the user.
 LABEL_PHISH = "phish"
 LABEL_BENIGN = "benign"
-WIRE_PHISH = "spam"  # rendered red by content.js
-WIRE_BENIGN = "ham"  # rendered green by content.js
+WIRE_PHISH = "phishing"  # rendered red by content.js
+WIRE_BENIGN = "safe"  # rendered green by content.js
+
+# Qualitative strength bucketing for human-readable reasons. A reason's
+# normalized |contribution| (0..1 within a page) maps to high/medium/low.
+STRENGTH_HIGH = float(os.environ.get("PHISH_STRENGTH_HIGH", "0.66"))
+STRENGTH_MEDIUM = float(os.environ.get("PHISH_STRENGTH_MEDIUM", "0.33"))
+MAX_REASONS = int(os.environ.get("PHISH_MAX_REASONS", "8"))
+# Cap on opposing ("minor") reasons shown below the verdict-aligned ones.
+MAX_MINOR_REASONS = int(os.environ.get("PHISH_MAX_MINOR_REASONS", "3"))
 
 
 def ensure_dirs() -> None:

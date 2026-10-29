@@ -385,7 +385,7 @@
       padding: 0 12px;
     }
     .features.open .features-panel {
-      max-height: 240px; opacity: 1; padding: 12px;
+      max-height: 320px; opacity: 1; padding: 12px;
       overflow-y: auto; overscroll-behavior: contain;
       border-color: rgba(255,255,255,0.12);
       border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
@@ -396,14 +396,20 @@
     .features-panel::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 8px; }
     .features-panel::-webkit-scrollbar-track { background: transparent; }
     .features-title { font-size: 11px; color: #9ca3af; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 8px; }
-    .feature { margin-bottom: 9px; animation: tr-fade 0.4s ease both; }
-    .feature-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 3px; font-size: 12px; }
-    .feature-name { font-family: "Fira Code", "Consolas", monospace; color: #f4f4f5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
+    .features-title + .feature { margin-top: 0; }
+    .feature + .features-title { margin-top: 14px; }
+    .features-title.risky { color: #f87171; }
+    .features-title.safe { color: #4ade80; }
+    .features-title.minor { color: #6b7280; margin-top: 16px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.07); }
+    .features-minor { opacity: 0.72; }
+    .features-minor .feature-name { font-size: 11px; }
+    .feature { margin-bottom: 11px; animation: tr-fade 0.4s ease both; }
+    .feature-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 5px; font-size: 12px; }
+    .feature-name { color: #e7e7ea; line-height: 1.35; flex: 1 1 auto; word-break: break-word; }
     .feature-meta { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-    .feature-val { font-family: "Fira Code", "Consolas", monospace; font-size: 11px; font-variant-numeric: tabular-nums; }
-    .feature-val.pos { color: #22c55e; }
-    .feature-val.neg { color: #ef4444; }
-    .feature-tag { font-size: 9px; padding: 2px 6px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.5px; color: #9ca3af; background: rgba(255,255,255,0.08); }
+    .strength-chip { font-size: 9px; font-weight: 700; padding: 2px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .strength-chip.pos { color: #4ade80; background: rgba(34,197,94,0.14); }
+    .strength-chip.neg { color: #f87171; background: rgba(239,68,68,0.14); }
     .feature-track { height: 5px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
     .feature-fill { height: 100%; width: 0%; border-radius: 999px; transition: width 0.8s cubic-bezier(0.22,1,0.36,1); }
     .feature-fill.pos { background: linear-gradient(90deg, #22c55e, #4ade80); }
@@ -694,57 +700,69 @@
     if (!els) return;
 
     const prediction = String(data.prediction || "unknown");
-    const isBad = prediction.toLowerCase() === "spam";
+    const isBad = prediction.toLowerCase() === "phishing";
     const tone = isBad ? "bad" : "good";
     const icon = isBad ? "\u26A0\uFE0F" : "\u2713";
     const verdictText = isBad
       ? "Phishing"
-      : prediction.toLowerCase() === "ham"
+      : prediction.toLowerCase() === "safe"
         ? "Safe"
         : prediction;
 
     const score = Number(data.trust_score);
     const scorePct = Math.max(0, Math.min(100, Math.round(score * 100)));
 
-    let featuresHtml = "";
-    if (Array.isArray(data.top_features) && data.top_features.length) {
-      const maxContrib = Math.max(
-        ...data.top_features.map((f) => Math.abs(Number(f.contribution)) || 0),
-        1e-6,
-      );
-      const rows = data.top_features
-        .map((f, i) => {
-          // Display convention: positive = Ham (trust, green), negative = Spam (red).
-          // Server emits positive = Spam, so negate for display.
-          const contrib = -(Number(f.contribution) || 0);
-          const pct = Math.max(4, Math.round((Math.abs(contrib) / maxContrib) * 100));
-          const dir = contrib >= 0 ? "pos" : "neg";
-          const label = contrib >= 0 ? "Ham" : "Spam";
-          const val = `${contrib >= 0 ? "+" : "\u2212"}${Math.abs(contrib).toFixed(3)}`;
-          return `
-            <div class="feature" style="animation-delay:${0.1 + i * 0.07}s">
+    // Human-readable reasons grouped by direction; strength -> bar width.
+    const reasonList = Array.isArray(data.reasons) ? data.reasons : [];
+    const strengthPct = (s) =>
+      s === "high" ? 100 : s === "medium" ? 66 : 33;
+
+    const reasonRow = (r, i) => {
+      const strength = String(r.strength || "low").toLowerCase();
+      const dir = r.direction === "safe" ? "pos" : "neg";
+      const chip = strength.charAt(0).toUpperCase() + strength.slice(1);
+      return `
+            <div class="feature" style="animation-delay:${0.08 + i * 0.06}s">
               <div class="feature-head">
-                <span class="feature-name" title="${escapeHtml(f.feature)}">${escapeHtml(f.feature)}</span>
+                <span class="feature-name">${escapeHtml(String(r.text || ""))}</span>
                 <span class="feature-meta">
-                  <span class="feature-val ${dir}">${val}</span>
-                  <span class="feature-tag">${label}</span>
+                  <span class="strength-chip ${dir}">${chip}</span>
                 </span>
               </div>
               <div class="feature-track">
-                <div class="feature-fill ${dir}" data-pct="${pct}"></div>
+                <div class="feature-fill ${dir}" data-pct="${strengthPct(strength)}"></div>
               </div>
             </div>`;
-        })
-        .join("");
+    };
+
+    let featuresHtml = "";
+    if (reasonList.length) {
+      // Split by role: primary = reasons supporting the verdict; minor =
+      // opposing signals, shown de-emphasized below.
+      const primary = reasonList.filter((r) => r.role !== "minor");
+      const minor = reasonList.filter((r) => r.role === "minor");
+      const primaryTitle = isBad ? "Why this looks risky" : "Why this looks safe";
+      const primaryClass = isBad ? "risky" : "safe";
+      const minorTitle = isBad ? "Mitigating factors" : "Minor flags";
+      let groups = "";
+      if (primary.length) {
+        groups +=
+          `<div class="features-title ${primaryClass}">${primaryTitle}</div>` +
+          primary.map(reasonRow).join("");
+      }
+      if (minor.length) {
+        groups +=
+          `<div class="features-title minor">${minorTitle}</div>` +
+          `<div class="features-minor">${minor.map(reasonRow).join("")}</div>`;
+      }
       featuresHtml = `
         <div class="features" id="tr-reasons">
           <button class="features-toggle" id="tr-reasons-toggle" type="button">
-            <span>Why this score${data.top_features.length ? ` (${data.top_features.length})` : ""}</span>
+            <span>Why this verdict (${reasonList.length})</span>
             <svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div class="features-panel">
-            <div class="features-title">All contributing features</div>
-            ${rows}
+            ${groups}
           </div>
         </div>`;
     }

@@ -32,14 +32,16 @@ On any webpage, the content script captures the **URL** and the page **HTML**
 2. Runs the **hybrid neural network** (`model.py`): a transformer branch over
    `URL + visible text` fused with an MLP branch over the numeric features.
 3. Returns:
-   - **Prediction** — `phish` (wire label `spam`) or `benign` (wire label `ham`)
+   - **Prediction** — `phishing` or `safe`
    - **Trust score** — `1 - P(phish)`, from 0.0 (dangerous) to 1.0 (safe)
-   - **Contributing features** — the tokens *and* structural signals that most
-     drove the decision, computed with **SHAP + LIME** and labeled phish- or
-     benign-leaning.
+   - **Reasons** — plain-English statements of the tokens *and* structural
+     signals that drove the decision (computed with **SHAP + LIME**), each with
+     a qualitative strength (high/medium/low) and a direction (risky/safe). No
+     raw numbers are shown.
 
 Results appear in a floating **sticky widget** with an animated trust-score
-ring and a scrollable "Why this score" panel.
+ring and a scrollable "Why this verdict" panel grouping the reasons into
+"Why this looks risky" and "Why this looks safe".
 
 ```mermaid
 flowchart TD
@@ -48,8 +50,8 @@ flowchart TD
   parse -->|"numeric features"| fb["MLP branch"]
   tb --> fuse["concat -> classifier"]
   fb --> fuse
-  fuse --> ex["explain.py: SHAP + LIME"]
-  ex -->|"{prediction, trust_score, top_features}"| cs
+  fuse --> ex["explain.py: SHAP + LIME -> reasons.py"]
+  ex -->|"{prediction, trust_score, reasons}"| cs
 ```
 
 ---
@@ -86,9 +88,9 @@ uv run data.py                       # defaults (~20k train / 2k val / 2k test)
 PHISH_N_TRAIN=80000 PHISH_N_VAL=10000 PHISH_N_TEST=10000 uv run data.py
 ```
 
-A live progress bar shows rows collected per class. The first rows appear once
-the (small) shuffle buffer fills; increase `PHISH_SHUFFLE_BUFFER` for more
-randomness at the cost of a slower start.
+Parquet shards are downloaded on demand (with a byte-level progress bar) and
+cached to disk, so re-runs are fast. A second progress bar shows rows collected
+per class as they are extracted locally.
 
 ### 3. Train the model
 
@@ -137,19 +139,20 @@ Response:
 
 ```json
 {
-  "prediction": "spam",
+  "prediction": "phishing",
   "trust_score": 0.06,
-  "top_features": [
-    {"feature": "password input fields", "contribution": 0.51, "label": "Spam"},
-    {"feature": "verify",                 "contribution": 0.34, "label": "Spam"},
-    {"feature": "forms posting off-domain","contribution": 0.29, "label": "Spam"},
-    {"feature": "uses HTTPS",             "contribution": -0.12, "label": "Ham"}
+  "reasons": [
+    {"text": "Asks for a password (1 password field)", "strength": "high", "direction": "risky"},
+    {"text": "Has 1 form that submits data to a different domain", "strength": "high", "direction": "risky"},
+    {"text": "Web address contains scam-associated words: login, verify", "strength": "medium", "direction": "risky"},
+    {"text": "Uses a secure HTTPS connection", "strength": "low", "direction": "safe"}
   ]
 }
 ```
 
-`prediction` uses wire labels `spam` (phish) / `ham` (benign) for drop-in
-compatibility with the extension UI; positive `contribution` = phish-leaning.
+`prediction` is `phishing` or `safe`. Each reason is a plain-English statement;
+`strength` is `high`/`medium`/`low` and `direction` is `risky` (phishing-leaning)
+or `safe` (benign-leaning). No raw numbers are exposed in the reasons.
 
 A `{"text": "..."}`-only payload is also accepted as a fallback (numeric DOM
 features are then unavailable).
@@ -171,12 +174,20 @@ uv run benchmark.py
 
 ## Explainability
 
-Both **SHAP** and **LIME** are used and merged into a single ranked list:
+Both **SHAP** and **LIME** are used and merged, then translated by `reasons.py`
+into plain-English statements:
 
 - **Text tokens** — `LimeTextExplainer` + SHAP `Text` masker over the
   transformer branch.
 - **Numeric features** — `LimeTabularExplainer` + SHAP `KernelExplainer` over
   the feature branch.
+
+The merged numeric contributions are never shown to the user. Instead,
+`reasons.py` maps each influential signal to a value-aware sentence (e.g.
+"Asks for a password (1 password field)"), assigns a qualitative strength
+(high/medium/low) from the normalized contribution, and a direction
+(risky/safe). The widget groups these into "Why this looks risky" and "Why this
+looks safe".
 
 Because these methods are perturbation-based (and therefore multi-second on a
 neural net), sample counts are bounded in `config.py` and results are cached per
@@ -194,7 +205,6 @@ and are overridable via environment variables, e.g.:
 |---|---|---|
 | `PHISH_MODEL_NAME` | `distilbert-base-uncased` | transformer encoder |
 | `PHISH_N_TRAIN` / `PHISH_N_VAL` / `PHISH_N_TEST` | 20k / 2k / 2k | subset sizes |
-| `PHISH_SHUFFLE_BUFFER` | 1000 | streaming shuffle buffer (bigger = slower start) |
 | `PHISH_MAX_TOKENS` | 256 | transformer sequence length |
 | `PHISH_BATCH_SIZE` | 16 | training batch size |
 | `PHISH_EPOCHS` | 3 | training epochs |
@@ -213,7 +223,8 @@ Trustable/
 │       ├── data.py           # stream phreshphish, cache splits + scaler + background
 │       ├── model.py          # hybrid transformer + MLP model, Predictor, save/load
 │       ├── train.py          # GPU training loop with early stopping
-│       ├── explain.py        # unified SHAP + LIME -> top_features (cached)
+│       ├── explain.py        # unified SHAP + LIME contributions (cached)
+│       ├── reasons.py        # contributions -> human-readable reason statements
 │       ├── server.py         # Flask /classify API
 │       ├── benchmark.py      # test-split + base-rate evaluation + latency
 │       └── smoke_test.py     # fast offline CI check

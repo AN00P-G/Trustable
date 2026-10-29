@@ -133,10 +133,10 @@ def main() -> None:
             t0 = time.perf_counter()
             out = explainer.explain(row.get("url", ""), html)
             dt = time.perf_counter() - t0
+            top = out["reasons"][0]["text"] if out.get("reasons") else "-"
             print(
-                f"  {dt:6.2f}s  pred={out['prediction']:4s} "
-                f"trust={out['trust_score']:.3f}  "
-                f"top={out['top_features'][0]['feature'] if out['top_features'] else '-'}"
+                f"  {dt:6.2f}s  pred={out['prediction']:8s} "
+                f"trust={out['trust_score']:.3f}  top={top}"
             )
     except Exception as exc:
         print(f"  (skipped: {exc})")

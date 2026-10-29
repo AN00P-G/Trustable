@@ -114,13 +114,17 @@ def main() -> None:
     train_ds = PhishDataset(train_df, tokenizer, scaler, config.MAX_TOKENS)
     val_ds = PhishDataset(val_df, tokenizer, scaler, config.MAX_TOKENS)
 
+    # num_workers=0: run data loading in the main process. Python 3.14 defaults
+    # to the 'forkserver' start method, which pickles worker args (including the
+    # collate_fn); using 0 workers avoids that entirely. Tokenization is the main
+    # cost here and is fine single-process for this dataset size.
     train_loader = DataLoader(
         train_ds, batch_size=config.BATCH_SIZE, shuffle=True,
-        collate_fn=collate, num_workers=2, pin_memory=(device == "cuda"),
+        collate_fn=collate, num_workers=0, pin_memory=(device == "cuda"),
     )
     val_loader = DataLoader(
         val_ds, batch_size=config.EVAL_BATCH_SIZE, shuffle=False,
-        collate_fn=collate, num_workers=2, pin_memory=(device == "cuda"),
+        collate_fn=collate, num_workers=0, pin_memory=(device == "cuda"),
     )
 
     model = HybridPhishModel().to(device)
@@ -138,7 +142,7 @@ def main() -> None:
         model.parameters(), lr=config.LR, weight_decay=config.WEIGHT_DECAY
     )
     use_amp = device == "cuda"
-    scaler_amp = torch.cuda.amp.GradScaler(enabled=use_amp)
+    scaler_amp = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     best_f1 = -1.0
     epochs_no_improve = 0

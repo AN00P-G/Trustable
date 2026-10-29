@@ -131,12 +131,16 @@ class Predictor:
         scaler,
         device: str = "cpu",
         max_tokens: int = config.MAX_TOKENS,
+        infer_batch: int = config.EXPLAIN_INFER_BATCH,
     ) -> None:
         self.model = model
         self.tokenizer = tokenizer
         self.scaler = scaler
         self.device = device
         self.max_tokens = max_tokens
+        # SHAP/LIME call the model with thousands of perturbed rows at once;
+        # run them through in small sub-batches so VRAM stays bounded.
+        self.infer_batch = max(1, int(infer_batch))
 
     @classmethod
     def from_pretrained(
@@ -154,16 +158,25 @@ class Predictor:
 
     @torch.no_grad()
     def _logits(self, texts: list[str], scaled_feats: np.ndarray) -> np.ndarray:
-        enc = self.tokenizer(
-            texts,
-            padding=True,
-            truncation=True,
-            max_length=self.max_tokens,
-            return_tensors="pt",
-        ).to(self.device)
-        feats = torch.tensor(scaled_feats, dtype=torch.float32, device=self.device)
-        logits = self.model(enc["input_ids"], enc["attention_mask"], feats)
-        return logits.detach().cpu().numpy()
+        scaled_feats = np.atleast_2d(np.asarray(scaled_feats, dtype=np.float32))
+        n = len(texts)
+        out = np.empty((n, 2), dtype=np.float32)
+        bs = self.infer_batch
+        for start in range(0, n, bs):
+            end = min(start + bs, n)
+            enc = self.tokenizer(
+                texts[start:end],
+                padding=True,
+                truncation=True,
+                max_length=self.max_tokens,
+                return_tensors="pt",
+            ).to(self.device)
+            feats = torch.tensor(
+                scaled_feats[start:end], dtype=torch.float32, device=self.device
+            )
+            logits = self.model(enc["input_ids"], enc["attention_mask"], feats)
+            out[start:end] = logits.detach().float().cpu().numpy()
+        return out
 
     @staticmethod
     def _softmax(logits: np.ndarray) -> np.ndarray:

@@ -25,87 +25,118 @@ import numpy as np
 import pandas as pd
 
 
+def _list_shards(split: str) -> list[str]:
+    """Return the parquet shard paths for a split, e.g. data/train-000.parquet."""
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    files = [
+        f
+        for f in api.list_repo_files(config.HF_DATASET, repo_type="dataset")
+        if f.endswith(".parquet")
+        and f.rsplit("/", 1)[-1].startswith(f"{split}-")
+    ]
+    return sorted(files)
+
+
 def _iter_split(split: str, n_per_class: int, html_max_chars: int):
-    """Yield up to ``n_per_class`` phish and benign rows from a streaming split."""
-    from datasets import load_dataset
+    """Yield up to ``n_per_class`` phish + benign rows from downloaded shards.
+
+    Shards are downloaded on demand via ``hf_hub_download`` (which shows a real
+    byte-level progress bar and caches to disk, so re-runs are fast) and read
+    locally with pyarrow, rather than using the opaque, slow-to-first-row HF
+    streaming path.
+    """
+    import random as _random
+
+    import pyarrow.parquet as pq
+    from huggingface_hub import hf_hub_download
 
     try:
         from tqdm.auto import tqdm
     except Exception:  # pragma: no cover
         tqdm = None
 
-    ds = load_dataset(config.HF_DATASET, split=split, streaming=True)
-    ds = ds.shuffle(seed=config.SEED, buffer_size=config.SHUFFLE_BUFFER)
+    shards = _list_shards(split)
+    if not shards:
+        raise RuntimeError(f"No parquet shards found for split '{split}'.")
+    _random.Random(config.SEED).shuffle(shards)  # vary which shards we sample
 
     counts = {config.LABEL_PHISH: 0, config.LABEL_BENIGN: 0}
     target = 2 * n_per_class
-    seen = 0
     kept = 0
+
+    def _full() -> bool:
+        return (
+            counts[config.LABEL_PHISH] >= n_per_class
+            and counts[config.LABEL_BENIGN] >= n_per_class
+        )
+
     print(
-        f"  streaming '{split}': filling shuffle buffer "
-        f"({config.SHUFFLE_BUFFER}) then collecting {target} rows...",
+        f"  '{split}': {len(shards)} shards available; collecting {target} rows "
+        f"({n_per_class}/class). Shards download on first use, then cache.",
         flush=True,
     )
-
     bar = tqdm(total=target, desc=f"  {split}", unit="row") if tqdm else None
-    for row in ds:
-        seen += 1
-        if bar is None and seen % 200 == 0:
-            print(
-                f"    {split}: seen {seen}, kept {kept} "
-                f"(phish={counts[config.LABEL_PHISH]}, "
-                f"benign={counts[config.LABEL_BENIGN]})",
-                flush=True,
-            )
 
-        label = str(row.get("label", "")).strip().lower()
-        if label not in (config.LABEL_PHISH, config.LABEL_BENIGN):
-            continue
-        if counts[label] >= n_per_class:
-            if counts[config.LABEL_PHISH] >= n_per_class and (
-                counts[config.LABEL_BENIGN] >= n_per_class
-            ):
-                break
-            continue
-
-        html = row.get("html") or ""
-        if len(html) > html_max_chars:
-            html = html[:html_max_chars]
-        url = row.get("url") or ""
-
-        try:
-            extracted = feat.extract(url, html)
-        except Exception as exc:  # keep going on a single bad page
-            print(f"  skip row ({exc})", file=sys.stderr)
-            continue
-
-        counts[label] += 1
-        kept += 1
-        if bar is not None:
-            bar.update(1)
-            bar.set_postfix(
-                phish=counts[config.LABEL_PHISH],
-                benign=counts[config.LABEL_BENIGN],
-                seen=seen,
-            )
-
-        yield {
-            "url": url,
-            "text": extracted["text"],
-            "label": 1 if label == config.LABEL_PHISH else 0,
-            **{
-                name: extracted["features"][name]
-                for name in feat.FEATURE_NAMES
-            },
-        }
-
-        if counts[config.LABEL_PHISH] >= n_per_class and (
-            counts[config.LABEL_BENIGN] >= n_per_class
-        ):
+    for si, shard in enumerate(shards, 1):
+        if _full():
             break
+        print(f"\n  [shard {si}/{len(shards)}] {shard}", flush=True)
+        local = hf_hub_download(config.HF_DATASET, shard, repo_type="dataset")
+        pfile = pq.ParquetFile(local)
+
+        for batch in pfile.iter_batches(
+            batch_size=16, columns=["url", "html", "label"]
+        ):
+            for row in batch.to_pylist():
+                label = str(row.get("label") or "").strip().lower()
+                if label not in (config.LABEL_PHISH, config.LABEL_BENIGN):
+                    continue
+                if counts[label] >= n_per_class:
+                    continue
+
+                html = row.get("html") or ""
+                if len(html) > html_max_chars:
+                    html = html[:html_max_chars]
+                url = row.get("url") or ""
+
+                try:
+                    extracted = feat.extract(url, html)
+                except Exception as exc:  # keep going on a single bad page
+                    print(f"  skip row ({exc})", file=sys.stderr)
+                    continue
+
+                counts[label] += 1
+                kept += 1
+                if bar is not None:
+                    bar.update(1)
+                    bar.set_postfix(
+                        phish=counts[config.LABEL_PHISH],
+                        benign=counts[config.LABEL_BENIGN],
+                    )
+
+                yield {
+                    "url": url,
+                    "text": extracted["text"],
+                    "label": 1 if label == config.LABEL_PHISH else 0,
+                    **{
+                        name: extracted["features"][name]
+                        for name in feat.FEATURE_NAMES
+                    },
+                }
+            if _full():
+                break
 
     if bar is not None:
         bar.close()
+    if not _full():
+        print(
+            f"  note: ran out of '{split}' shards with "
+            f"phish={counts[config.LABEL_PHISH]}, "
+            f"benign={counts[config.LABEL_BENIGN]} (< {n_per_class}/class).",
+            flush=True,
+        )
 
 
 def _build_split(split: str, n_total: int, html_max_chars: int) -> pd.DataFrame:

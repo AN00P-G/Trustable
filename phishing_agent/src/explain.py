@@ -20,6 +20,7 @@ from collections import OrderedDict
 import config
 import features as feat
 import numpy as np
+import reasons
 from model import Predictor
 
 _TOKEN_RE = re.compile(r"\w+")
@@ -110,6 +111,10 @@ def _shap_tabular(predictor: Predictor, text: str, raw_vector) -> dict[str, floa
     import shap
 
     background = datamod.load_background().astype(np.float32)  # scaled space
+    # Summarize the background to K centroids so KernelExplainer stays cheap
+    # (otherwise nsamples * len(background) forward passes can exhaust VRAM).
+    k = min(config.SHAP_BACKGROUND_K, len(background))
+    background_summary = shap.kmeans(background, k)
     scaled_instance = predictor.scaler.transform(
         np.asarray(raw_vector, dtype=np.float32).reshape(1, -1)
     ).astype(np.float32)
@@ -117,7 +122,7 @@ def _shap_tabular(predictor: Predictor, text: str, raw_vector) -> dict[str, floa
     def predict_fn(scaled_matrix):
         return predictor.proba_from_scaled_features(scaled_matrix, text)[:, 1]
 
-    explainer = shap.KernelExplainer(predict_fn, background)
+    explainer = shap.KernelExplainer(predict_fn, background_summary)
     values = explainer.shap_values(
         scaled_instance, nsamples=config.SHAP_KERNEL_NSAMPLES, silent=True
     )
@@ -145,10 +150,6 @@ def _merge(*dicts: dict[str, float]) -> dict[str, float]:
             total[k] = total.get(k, 0.0) + v
             counts[k] = counts.get(k, 0) + 1
     return {k: total[k] / counts[k] for k in total}
-
-
-def _pretty_feature(name: str) -> str:
-    return feat.FEATURE_DESCRIPTIONS.get(name, name)
 
 
 class Explainer:
@@ -199,33 +200,27 @@ class Explainer:
         text_contrib = _merge(*text_maps) if text_maps else {}
         feat_contrib = _merge(*feat_maps) if feat_maps else {}
 
-        items: list[dict] = []
-        for tok, val in text_contrib.items():
-            if val == 0.0:
-                continue
-            items.append(
-                {"feature": tok, "contribution": float(val),
-                 "label": config.WIRE_PHISH.capitalize() if val > 0
-                 else config.WIRE_BENIGN.capitalize(), "kind": "text"}
-            )
-        for name, val in feat_contrib.items():
-            if val == 0.0:
-                continue
-            items.append(
-                {"feature": _pretty_feature(name), "contribution": float(val),
-                 "label": config.WIRE_PHISH.capitalize() if val > 0
-                 else config.WIRE_BENIGN.capitalize(), "kind": "feature"}
-            )
+        verdict = (
+            config.WIRE_PHISH
+            if pred["prediction"] == config.LABEL_PHISH
+            else config.WIRE_BENIGN
+        )
 
-        items.sort(key=lambda d: abs(d["contribution"]), reverse=True)
-        top_features = items[:top_k]
+        # Convert numeric contributions into human-readable reason statements.
+        reason_list = reasons.build(
+            url=url,
+            features=pred["features"],
+            text_contrib=text_contrib,
+            feat_contrib=feat_contrib,
+            verdict=verdict,
+            top_k=top_k,
+        )
 
         result = {
-            "prediction": config.WIRE_PHISH if pred["prediction"] == config.LABEL_PHISH
-            else config.WIRE_BENIGN,
+            "prediction": verdict,
             "phish_prob": p_phish,
             "trust_score": 1.0 - p_phish,
-            "top_features": top_features,
+            "reasons": reason_list,
         }
 
         self._cache[key] = result
@@ -244,5 +239,5 @@ if __name__ == "__main__":
     )
     out = ex.explain("http://secure-login.evil.example/verify", demo_html)
     print("prediction:", out["prediction"], "trust:", round(out["trust_score"], 3))
-    for f in out["top_features"]:
-        print(f"  {f['contribution']:+.3f}  [{f['kind']}] {f['feature']}")
+    for r in out["reasons"]:
+        print(f"  [{r['direction']:5s} / {r['strength']:6s}] {r['text']}")
