@@ -1,0 +1,201 @@
+"""Versioned model packs: presence checks, download+SHA256 verify, ensure-on-start.
+
+Release convention
+    GitHub Release tag ``model-v{VERSION}`` with assets:
+      trustable-model-v{VERSION}.tar.gz
+      trustable-model-v{VERSION}.tar.gz.sha256
+
+Archive layout (relative to phishing_agent/src or TRUSTABLE_MODEL_ROOT)::
+
+    checkpoints/best/...
+    cache/scaler.joblib
+    cache/feature_background.npy
+    MODEL_PACK_VERSION
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import sys
+import tarfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import config
+
+DEFAULT_REPO = "AN00P-G/Trustable"
+
+
+def model_files_ok(root: Path | None = None) -> bool:
+    if root is None:
+        return (
+            (config.MODEL_DIR / "model.pt").is_file()
+            and config.SCALER_PATH.is_file()
+            and config.BACKGROUND_PATH.is_file()
+        )
+    return (
+        (root / "checkpoints" / "best" / "model.pt").is_file()
+        and (root / "cache" / "scaler.joblib").is_file()
+        and (root / "cache" / "feature_background.npy").is_file()
+    )
+
+
+def missing_files_message() -> str:
+    return (
+        "Trained model not found.\n"
+        f"  expected model:  {config.MODEL_DIR / 'model.pt'}\n"
+        f"  expected scaler: {config.SCALER_PATH}\n"
+        "Fix options:\n"
+        "  1. Train locally:  cd phishing_agent/src && uv run data.py && uv run train.py\n"
+        "  2. Fetch pack:     uv run python scripts/fetch_model_pack.py\n"
+        "  3. Set TRUSTABLE_MODEL_ROOT to an extracted model pack directory.\n"
+    )
+
+
+def _repo_root() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    return Path(__file__).resolve().parents[2]
+
+
+def read_version() -> str:
+    env = os.environ.get("TRUSTABLE_MODEL_PACK_VERSION")
+    if env:
+        return env.strip()
+    return config.MODEL_PACK_VERSION
+
+
+def default_urls(version: str) -> tuple[str, str]:
+    override = os.environ.get("TRUSTABLE_MODEL_PACK_URL", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPO)
+    base = f"https://github.com/{repo}/releases/download/model-v{version}"
+    name = f"trustable-model-v{version}.tar.gz"
+    if override:
+        return override, override + ".sha256"
+    return f"{base}/{name}", f"{base}/{name}.sha256"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _download(url: str, dest: Path) -> None:
+    print(f"Downloading {url} -> {dest}", flush=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        urllib.request.urlretrieve(url, dest)
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(
+            f"Failed to download model pack ({exc.code}): {url}\n"
+            "Create a GitHub Release tag model-v{VERSION} with the tarball, "
+            "or set TRUSTABLE_MODEL_PACK_URL."
+        ) from exc
+
+
+def _parse_sha256_file(text: str) -> str:
+    line = text.strip().splitlines()[0].strip()
+    return line.split()[0]
+
+
+def _extract(tar_path: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_path, "r:gz") as tar:
+        kwargs = {}
+        if sys.version_info >= (3, 12):
+            kwargs["filter"] = "data"
+        tar.extractall(dest, **kwargs)
+    print(f"Extracted into {dest}", flush=True)
+
+
+def fetch(
+    dest: Path,
+    version: str | None = None,
+    force: bool = False,
+) -> Path:
+    """Download, verify SHA256, and extract a model pack into ``dest``."""
+    version = version or read_version()
+    if model_files_ok(dest) and not force:
+        print(f"Model already present under {dest} — skipping download.", flush=True)
+        return dest
+
+    tar_url, sha_url = default_urls(version)
+    cache_dir = Path(
+        os.environ.get(
+            "TRUSTABLE_MODEL_CACHE",
+            str(_repo_root() / "dist" / "model_pack"),
+        )
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tar_path = cache_dir / f"trustable-model-v{version}.tar.gz"
+
+    if not tar_path.is_file() or force:
+        _download(tar_url, tar_path)
+
+    expected = os.environ.get("TRUSTABLE_MODEL_PACK_SHA256", "").strip()
+    if not expected:
+        sha_path = Path(str(tar_path) + ".sha256")
+        _download(sha_url, sha_path)
+        expected = _parse_sha256_file(sha_path.read_text(encoding="utf-8"))
+
+    actual = sha256_file(tar_path)
+    if actual.lower() != expected.lower():
+        raise SystemExit(
+            f"SHA256 mismatch for {tar_path.name}\n"
+            f"  expected: {expected}\n"
+            f"  actual:   {actual}"
+        )
+    print(f"SHA256 OK ({actual})", flush=True)
+
+    _extract(tar_path, dest)
+    if not model_files_ok(dest):
+        raise SystemExit(f"Extracted pack is incomplete under {dest}")
+    marker = dest / "MODEL_PACK_VERSION"
+    if not marker.exists():
+        marker.write_text(version + "\n", encoding="utf-8")
+    return dest
+
+
+def _apply_model_root(dest: Path) -> None:
+    os.environ["TRUSTABLE_MODEL_ROOT"] = str(dest)
+    config.CACHE_DIR = dest / "cache"
+    config.CHECKPOINT_DIR = dest / "checkpoints"
+    config.SCALER_PATH = config.CACHE_DIR / "scaler.joblib"
+    config.BACKGROUND_PATH = config.CACHE_DIR / "feature_background.npy"
+    config.MODEL_DIR = config.CHECKPOINT_DIR / "best"
+
+
+def ensure_model(download: bool = True) -> None:
+    """Make sure weights are loadable; download a pinned pack if needed."""
+    if model_files_ok():
+        return
+
+    if not download:
+        raise SystemExit(missing_files_message())
+
+    try:
+        from store import data_dir
+
+        dest = data_dir() / "model_pack" / f"v{read_version()}"
+    except Exception:
+        dest = config.SRC_DIR
+
+    print(
+        f"Model missing — attempting download of pack v{read_version()}…",
+        flush=True,
+    )
+    try:
+        fetch(dest, version=read_version(), force=False)
+    except SystemExit:
+        raise SystemExit(missing_files_message()) from None
+
+    _apply_model_root(dest)
+    if not model_files_ok():
+        raise SystemExit(missing_files_message())
+    print(f"Model pack ready at {dest}", flush=True)

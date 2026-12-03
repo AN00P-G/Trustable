@@ -15,8 +15,14 @@ This repository currently ships:
 - **Legacy baseline** — the original TF-IDF + Logistic Regression spam
   classifier, preserved under [`Logistic regression/`](Logistic%20regression/)
   for reference and comparison.
-- **Browser extension** — a Chrome/Chromium extension with a sticky trust
-  widget that scores the current page and shows the contributing signals.
+- **Desktop app** — cross-platform (Windows / macOS / Linux). Starts the local
+  classifier, shows a live dashboard, and **launches your browser with the
+  sticky widget already attached** (no manual “Load unpacked” step).
+- **Companion widget** — Chromium extension bundled with the app; auto-loaded
+  into a Trustable browser profile. Still scrapes URL + HTML and shows the
+  trust ring + reasons on the page.
+- **Overrides + cache** — mark false positives as “This page is safe” (trusted
+  origin); unchanged pages reuse a disk cache so the model is not re-run.
 
 ---
 
@@ -31,27 +37,25 @@ On any webpage, the content script captures the **URL** and the page **HTML**
    elements, meta-refresh, JS obfuscation cues, ...) plus cleaned visible text.
 2. Runs the **hybrid neural network** (`model.py`): a transformer branch over
    `URL + visible text` fused with an MLP branch over the numeric features.
-3. Returns:
-   - **Prediction** — `phishing` or `safe`
-   - **Trust score** — `1 - P(phish)`, from 0.0 (dangerous) to 1.0 (safe)
-   - **Reasons** — plain-English statements of the tokens *and* structural
-     signals that drove the decision (computed with **SHAP + LIME**), each with
-     a qualitative strength (high/medium/low) and a direction (risky/safe). No
-     raw numbers are shown.
+3. Checks **user overrides**, then the **disk cache** (same URL + content hash),
+   then runs the model. Live explanations default to **LIME** (optional deep
+   LIME+SHAP).
+4. Returns prediction, trust score, reasons, and a `source` of
+   `user_override` | `cache` | `model`.
 
-Results appear in a floating **sticky widget** with an animated trust-score
-ring and a scrollable "Why this verdict" panel grouping the reasons into
-"Why this looks risky" and "Why this looks safe".
+The widget shows a fast verdict first, then fills in explanations. On a risky
+verdict you can tap **This page is safe** so that origin is trusted next time.
 
 ```mermaid
 flowchart TD
-  cs["content.js: URL + outerHTML"] -->|"POST /classify"| parse["features.py"]
-  parse -->|"text"| tb["Transformer branch"]
-  parse -->|"numeric features"| fb["MLP branch"]
-  tb --> fuse["concat -> classifier"]
-  fb --> fuse
-  fuse --> ex["explain.py: SHAP + LIME -> reasons.py"]
-  ex -->|"{prediction, trust_score, reasons}"| cs
+  app["Desktop app"] -->|"launch + --load-extension"| br["Chrome/Edge/Brave"]
+  br --> cs["widget: URL + HTML"]
+  cs -->|"POST /classify"| gate["overrides then cache"]
+  gate -->|miss| parse["features.py"]
+  parse --> model["hybrid model"]
+  model --> ex["explain LIME optional SHAP"]
+  ex --> cs
+  gate -->|hit| cs
 ```
 
 ---
@@ -102,30 +106,58 @@ Trains the hybrid model with mixed precision and class-weighted loss, early
 stops on validation phish-F1, and writes the best checkpoint to
 `phishing_agent/src/checkpoints/best/`.
 
-### 4. Start the backend server
+### 4. Run the desktop app (recommended)
 
 ```bash
+uv sync --extra desktop
+uv run desktop/app.py
+```
+
+On Linux a native window needs GTK/WebKit (or Qt). If those are missing, the
+app still starts the server and opens the dashboard in your browser.
+
+```bash
+# Arch / Zen
+sudo pacman -S python-gobject webkit2gtk-4.1
+# Debian / Ubuntu
+sudo apt install python3-gi gir1.2-webkit2-4.1
+```
+
+The app starts the classifier, opens the dashboard, and lists installed Chromium
+browsers. Click **Launch** next to Chrome / Edge / Brave — a Trustable profile
+opens with the widget already loaded (no `chrome://extensions` step).
+
+### Developer fallback: server + manual extension
+
+```bash
+cd phishing_agent/src
 uv run server.py
 ```
 
-The server loads the trained model and serves `http://127.0.0.1:8000`.
-
-### 5. Load the browser extension
-
-1. Open Chrome and navigate to `chrome://extensions`
-2. Enable **Developer mode** (top-right)
-3. Click **Load unpacked** and select the `my_extension/` folder
+Then in Chrome: `chrome://extensions` → Developer mode → Load unpacked →
+`my_extension/`. Prefer the desktop **Launch** flow for normal use.
 
 ---
 
 ## Usage
 
-### Browser Extension
+### Desktop App
 
-With the server running, the sticky widget appears on every page, sends the
-URL + HTML to the classifier, and shows the verdict (green **Safe** / red
-**Phishing**) plus a "Why this score" breakdown. Drag it anywhere; use the gear
-menu to hide it temporarily; use the toolbar icon to toggle it.
+1. Run `uv run desktop/app.py` (or a packaged build).
+2. Wait for the model to load (console shows progress).
+3. Click **Launch** on a browser in the dashboard.
+4. Browse — the sticky widget scores pages; the dashboard live feed updates.
+
+**This page is safe** (on a phishing verdict) trusts that site’s origin so future
+visits skip the model. Settings → Trusted sites to review/remove. Unchanged
+pages hit the **disk cache** and return instantly.
+
+Explain depth in Settings: Fast / Balanced (LIME) / Deep (LIME+SHAP).
+
+### Widget
+
+Same sticky trust ring as before. Source chip shows Model / Cached result /
+Trusted by you. Fast verdict first, then explanations when needed.
 
 ### API
 
@@ -169,6 +201,65 @@ plus SHAP/LIME explanation latency.
 cd phishing_agent/src
 uv run benchmark.py
 ```
+
+---
+
+## Model packs + Packaging (Windows / macOS / Linux)
+
+Weights stay **out of git**. They ship as a versioned, SHA256-checked **model
+pack** (see [`model_pack/VERSION`](model_pack/VERSION)).
+
+### 1. Pack the trained model (once per model version)
+
+After `data.py` + `train.py`:
+
+```bash
+uv run python scripts/pack_model.py
+# -> dist/model_pack/trustable-model-v0.1.0.tar.gz
+# -> dist/model_pack/trustable-model-v0.1.0.tar.gz.sha256
+```
+
+### 2. Publish the model pack Release
+
+```bash
+gh release create model-v0.1.0 \
+  dist/model_pack/trustable-model-v0.1.0.tar.gz \
+  dist/model_pack/trustable-model-v0.1.0.tar.gz.sha256 \
+  --title "Model pack v0.1.0" \
+  --notes "Pinned Trustable classifier weights"
+```
+
+Tag convention: `model-v{VERSION}` (separate from app tags like `v0.1.0`).
+
+### 3. Build the three OS apps (CI injects the pack)
+
+[`.github/workflows/package.yml`](.github/workflows/package.yml) on
+**workflow_dispatch** or app tag `v*`:
+
+1. Downloads `trustable-model-v{VERSION}.tar.gz` from the `model-v{VERSION}` Release  
+2. Verifies SHA256  
+3. Extracts into `phishing_agent/src/`  
+4. Runs PyInstaller on Windows / macOS / Linux  
+5. Uploads `trustable-windows` / `trustable-macos` / `trustable-linux`  
+6. On `v*` tags, attaches those artifacts to the app GitHub Release  
+
+Local build with an already-present checkpoint:
+
+```bash
+uv sync --extra desktop
+# optional if weights are only on a Release:
+# uv run python scripts/fetch_model_pack.py
+uv run pyinstaller desktop/trustable.spec
+```
+
+| OS | Artifact |
+|----|----------|
+| Windows | `dist/Trustable/Trustable.exe` |
+| macOS | `dist/Trustable.app` |
+| Linux | `dist/Trustable/Trustable` |
+
+If the app starts without bundled weights, it tries a **first-run download** of
+the same pinned pack into the OS data directory (still SHA256-verified).
 
 ---
 
@@ -225,9 +316,22 @@ Trustable/
 │       ├── train.py          # GPU training loop with early stopping
 │       ├── explain.py        # unified SHAP + LIME contributions (cached)
 │       ├── reasons.py        # contributions -> human-readable reason statements
-│       ├── server.py         # Flask /classify API
+│       ├── server.py         # Flask /classify + overrides + cache APIs
+│       ├── store.py          # SQLite overrides + disk result cache
+│       ├── browsers.py       # discover/launch Chromium with --load-extension
+│       ├── model_pack.py     # download/verify/ensure versioned model packs
+│       ├── dashboard.py      # live feed, browsers UI routes, settings
 │       ├── benchmark.py      # test-split + base-rate evaluation + latency
 │       └── smoke_test.py     # fast offline CI check
+├── model_pack/
+│   └── VERSION               # pinned model-pack semver (e.g. 0.1.0)
+├── scripts/
+│   ├── pack_model.py         # build trustable-model-v*.tar.gz + .sha256
+│   └── fetch_model_pack.py   # CI/local download + verify + extract
+├── desktop/
+│   ├── app.py                # desktop launcher (server + pywebview)
+│   ├── trustable.spec        # PyInstaller (Windows/macOS/Linux)
+│   └── web/                  # dashboard UI + browser launch controls
 ├── my_extension/
 │   ├── manifest.json         # Chrome Manifest V3 config
 │   ├── content.js            # page scraping (URL + HTML) + sticky widget UI
@@ -250,7 +354,7 @@ Trustable/
 | Feature branch | MLP over ~33 scaled URL/DOM features |
 | Fusion | concatenate embeddings -> 2-class head (benign / phish) |
 | Training | AdamW, mixed precision, class-weighted cross-entropy, early stop on phish-F1 |
-| Explainability | SHAP + LIME (text tokens + numeric features), merged and cached |
+| Explainability | Live default LIME; optional LIME+SHAP; disk cache + user overrides |
 
 ---
 
@@ -275,8 +379,12 @@ downloaded).
 
 ## Troubleshooting
 
-**Server not reachable from extension** — make sure `server.py` is running on
-port 8000 before using the extension.
+**Server not reachable from widget** — run the desktop app (or `server.py`) so
+port 8000 is up before browsing in the Trustable-launched profile.
+
+**Widget missing after Launch** — use the dashboard Launch button (Trustable
+profile + `--load-extension`). Opening your normal Chrome profile will not load
+the bundled extension.
 
 **No trained model found** — run `uv run data.py` then `uv run train.py` in
 `phishing_agent/src/` before starting the server.

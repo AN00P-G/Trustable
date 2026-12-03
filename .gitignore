@@ -14,3 +14,8 @@ phishing_agent/src/checkpoints/
 *.parquet
 *.joblib
 !Logistic regression/src/spam_pipeline.joblib
+
+# Build / model-pack outputs (upload packs via GitHub Releases, not git)
+dist/
+*.tar.gz
+*.tar.gz.sha256

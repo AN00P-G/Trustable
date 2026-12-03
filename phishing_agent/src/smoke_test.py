@@ -92,9 +92,38 @@ def test_model_forward() -> None:
     print("[ok] model save round-trip")
 
 
+def test_store_overrides_and_cache() -> None:
+    from store import Store
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Path(tmp) / "t.sqlite3"
+        store = Store(path=db, cache_ttl_seconds=3600)
+        url = "https://bank.example/login"
+        html = "<html><body>hello</body></html>"
+
+        assert store.lookup_override(url) is None
+        ov = store.add_override(url, verdict="safe", scope="origin")
+        assert ov["key"] == "https://bank.example"
+        hit = store.lookup_override(url)
+        assert hit is not None and hit["verdict"] == "safe"
+
+        assert store.cache_get(url, html) is None
+        store.cache_put(url, html, "phishing", 0.1, [{"text": "x", "strength": "low", "direction": "risky"}])
+        cached = store.cache_get(url, html)
+        assert cached is not None and cached["prediction"] == "phishing"
+        # Content change must miss.
+        assert store.cache_get(url, html + "!") is None
+
+        assert store.remove_override(ov["id"])
+        assert store.lookup_override(url) is None
+        assert store.cache_clear() >= 1
+    print("[ok] overrides + disk cache")
+
+
 def main() -> int:
     test_features()
     test_model_forward()
+    test_store_overrides_and_cache()
     print("\nAll smoke tests passed.")
     return 0
 

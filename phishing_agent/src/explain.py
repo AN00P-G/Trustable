@@ -162,10 +162,36 @@ class Explainer:
         h = hashlib.sha256((html or "").encode("utf-8", "ignore")).hexdigest()
         return f"{url}::{h}"
 
-    def explain(self, url: str, html: str, top_k: int | None = None) -> dict:
+    def predict_only(self, url: str, html: str) -> dict:
+        """Fast path: model forward only (no SHAP/LIME)."""
+        pred = self.predictor.predict(url, html)
+        verdict = (
+            config.WIRE_PHISH
+            if pred["prediction"] == config.LABEL_PHISH
+            else config.WIRE_BENIGN
+        )
+        p_phish = float(pred["p_phish"])
+        return {
+            "prediction": verdict,
+            "phish_prob": p_phish,
+            "trust_score": 1.0 - p_phish,
+            "reasons": [],
+            "features": pred["features"],
+            "text": pred["text"],
+            "feature_vector": pred["feature_vector"],
+        }
+
+    def explain(
+        self,
+        url: str,
+        html: str,
+        top_k: int | None = None,
+        methods: tuple[str, ...] | None = None,
+        skip_memory_cache: bool = False,
+    ) -> dict:
         top_k = top_k or config.EXPLAIN_TOP_K
         key = self._key(url, html)
-        if key in self._cache:
+        if not skip_memory_cache and key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
 
@@ -174,7 +200,7 @@ class Explainer:
         raw_vector = pred["feature_vector"]
         p_phish = pred["p_phish"]
 
-        methods = config.EXPLAIN_METHODS
+        methods = methods if methods is not None else config.EXPLAIN_METHODS
         text_maps: list[dict[str, float]] = []
         feat_maps: list[dict[str, float]] = []
 

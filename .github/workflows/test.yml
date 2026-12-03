@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   build:
@@ -38,3 +39,6 @@ jobs:
         run: |
           cd phishing_agent/src
           uv run smoke_test.py
+
+  # Desktop packaging for Windows / macOS / Linux lives in
+  # .github/workflows/package.yml (manual dispatch or version tags).

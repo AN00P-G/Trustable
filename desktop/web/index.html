@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trustable</title>
+    <link rel="icon" href="/web/icon.png" />
+    <link rel="stylesheet" href="/web/dashboard.css" />
+  </head>
+  <body>
+    <canvas class="net-canvas" id="tr-net"></canvas>
+
+    <header class="topbar">
+      <img class="brand-logo" src="/web/icon.png" alt="" />
+      <div class="brand-text">
+        <div class="brand-title">Trustable</div>
+        <div class="brand-sub">Content trust analysis</div>
+      </div>
+      <div class="status-pills">
+        <div class="pill" id="pill-server" title="Local classifier server">
+          <span class="pill-dot"></span><span class="pill-label">Server</span>
+        </div>
+        <div class="pill" id="pill-ext" title="Browser extension activity">
+          <span class="pill-dot"></span><span class="pill-label">Extension</span>
+        </div>
+        <div class="pill pill-model" id="pill-model" title="Active model">
+          <span class="pill-label" id="model-name">model</span>
+        </div>
+      </div>
+      <button class="icon-btn" id="btn-settings" title="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+    </header>
+
+    <aside class="settings-drawer" id="settings-drawer">
+      <div class="settings-head">
+        <span>Settings</span>
+        <button class="icon-btn" id="btn-settings-close" title="Close">&times;</button>
+      </div>
+      <div class="settings-body" id="settings-body">
+        <div class="message">Loading&hellip;</div>
+      </div>
+      <div class="settings-hint">
+        Launch a browser from Trustable to load the widget automatically — no
+        manual extension install. Overrides and cache live only on this device.
+      </div>
+    </aside>
+
+    <main class="feed-wrap">
+      <section class="browsers-panel" id="browsers-panel">
+        <div class="browsers-head">
+          <h2>Browsers</h2>
+          <span class="browsers-hint">Launch with the Trustable widget attached</span>
+        </div>
+        <div class="browsers-list" id="browsers-list">
+          <div class="message">Looking for browsers&hellip;</div>
+        </div>
+      </section>
+
+      <div class="feed-head">
+        <h1>Live feed</h1>
+        <div class="feed-meta">
+          <span id="feed-count">0 pages</span>
+          <button class="ghost-btn" id="btn-clear" type="button">Clear</button>
+        </div>
+      </div>
+
+      <div class="feed" id="feed"></div>
+
+      <div class="empty" id="empty-state">
+        <img class="empty-logo" src="/web/icon.png" alt="" />
+        <div class="empty-title">Waiting for pages&hellip;</div>
+        <div class="empty-sub">
+          Launch a browser above. The sticky widget appears automatically and
+          every page it scores shows up here.
+        </div>
+      </div>
+    </main>
+
+    <script src="/web/network.js"></script>
+    <script src="/web/dashboard.js"></script>
+  </body>
+</html>

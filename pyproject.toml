@@ -22,3 +22,10 @@ dependencies = [
     "lxml>=5.2",
     "tldextract>=5.1",
 ]
+
+[project.optional-dependencies]
+# Desktop app (native window + cross-platform packaging).
+desktop = [
+    "pywebview>=5.0",
+    "pyinstaller>=6.6",
+]

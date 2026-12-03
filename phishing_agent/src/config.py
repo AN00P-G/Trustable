@@ -25,6 +25,33 @@ BACKGROUND_PATH = CACHE_DIR / "feature_background.npy"  # for SHAP/LIME
 
 MODEL_DIR = CHECKPOINT_DIR / "best"  # transformer + head + meta live here
 
+# Versioned model pack (see model_pack/VERSION + scripts/pack_model.py).
+_MODEL_PACK_VERSION_FILE = SRC_DIR.parents[2] / "model_pack" / "VERSION"
+if not _MODEL_PACK_VERSION_FILE.is_file():
+    # Frozen / extracted pack may leave a marker next to checkpoints.
+    _MODEL_PACK_VERSION_FILE = SRC_DIR / "MODEL_PACK_VERSION"
+MODEL_PACK_VERSION = os.environ.get(
+    "TRUSTABLE_MODEL_PACK_VERSION",
+    (
+        _MODEL_PACK_VERSION_FILE.read_text(encoding="utf-8").strip()
+        if _MODEL_PACK_VERSION_FILE.is_file()
+        else "0.1.0"
+    ),
+)
+
+# Allow a downloaded pack living outside the bundle (first-run install).
+_MODEL_ROOT = os.environ.get("TRUSTABLE_MODEL_ROOT")
+if _MODEL_ROOT:
+    _root = Path(_MODEL_ROOT)
+    CACHE_DIR = _root / "cache"
+    CHECKPOINT_DIR = _root / "checkpoints"
+    SCALER_PATH = CACHE_DIR / "scaler.joblib"
+    BACKGROUND_PATH = CACHE_DIR / "feature_background.npy"
+    MODEL_DIR = CHECKPOINT_DIR / "best"
+    TRAIN_PARQUET = CACHE_DIR / "train.parquet"
+    VAL_PARQUET = CACHE_DIR / "val.parquet"
+    TEST_PARQUET = CACHE_DIR / "test.parquet"
+
 # --------------------------------------------------------------------------- #
 # Dataset
 # --------------------------------------------------------------------------- #
@@ -60,9 +87,10 @@ SEED = int(os.environ.get("PHISH_SEED", "22"))
 # --------------------------------------------------------------------------- #
 # Explainability
 # --------------------------------------------------------------------------- #
-# SHAP/LIME are perturbation-based; these bound the multi-second live latency.
-LIME_TEXT_SAMPLES = int(os.environ.get("PHISH_LIME_TEXT_SAMPLES", "200"))
-LIME_TABULAR_SAMPLES = int(os.environ.get("PHISH_LIME_TAB_SAMPLES", "500"))
+# Live defaults favour LIME-only with modest sample counts so the widget stays
+# responsive. Set PHISH_EXPLAIN_METHODS=lime,shap for a deeper (slower) pass.
+LIME_TEXT_SAMPLES = int(os.environ.get("PHISH_LIME_TEXT_SAMPLES", "120"))
+LIME_TABULAR_SAMPLES = int(os.environ.get("PHISH_LIME_TAB_SAMPLES", "250"))
 SHAP_TEXT_MAX_EVALS = int(os.environ.get("PHISH_SHAP_TEXT_EVALS", "200"))
 SHAP_KERNEL_NSAMPLES = int(os.environ.get("PHISH_SHAP_KERNEL_NSAMPLES", "100"))
 # SHAP KernelExplainer cost scales with background size; summarize to K centroids
@@ -74,9 +102,23 @@ EXPLAIN_TOP_K = int(os.environ.get("PHISH_EXPLAIN_TOP_K", "12"))
 # Which methods contribute to the merged explanation: any of {"lime", "shap"}.
 EXPLAIN_METHODS = tuple(
     m.strip()
-    for m in os.environ.get("PHISH_EXPLAIN_METHODS", "lime,shap").split(",")
+    for m in os.environ.get("PHISH_EXPLAIN_METHODS", "lime").split(",")
     if m.strip()
 )
+
+# --------------------------------------------------------------------------- #
+# Result cache / overrides
+# --------------------------------------------------------------------------- #
+# Disk cache TTL for (url, content-hash) results. 0 = never expire.
+CACHE_TTL_SECONDS = int(os.environ.get("PHISH_CACHE_TTL", str(7 * 24 * 3600)))
+# When true, /classify returns a fast prediction first-friendly payload; the
+# extension can request explanations via explain=1 (default for full path).
+CLASSIFY_EXPLAIN_DEFAULT = os.environ.get("PHISH_CLASSIFY_EXPLAIN", "1") not in {
+    "0",
+    "false",
+    "False",
+    "no",
+}
 
 # Dataset labels (phreshphish) vs. the verdict shown to the user.
 LABEL_PHISH = "phish"

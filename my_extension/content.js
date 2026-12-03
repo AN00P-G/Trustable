@@ -430,6 +430,40 @@
     .rescan-icon:disabled { opacity: 0.5; cursor: default; }
     .rescan-icon svg { width: 13px; height: 13px; }
     .rescan-icon.spinning svg { animation: tr-spin 0.7s linear infinite; }
+
+    .source-chip {
+      display: inline-block; margin-top: 8px;
+      font-size: 9px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase;
+      padding: 3px 8px; border-radius: 999px;
+      color: #9ca3af; background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    .source-chip.cache { color: #93c5fd; background: rgba(59,130,246,0.12); }
+    .source-chip.user_override { color: #86efac; background: rgba(34,197,94,0.14); }
+    .source-chip.model { color: #d4d4d8; }
+
+    .actions-row {
+      display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap;
+    }
+    .action-btn {
+      flex: 1 1 auto;
+      border: 1px solid rgba(255,255,255,0.14);
+      background: rgba(255,255,255,0.06);
+      color: #f4f4f5; font-size: 11px; font-weight: 600;
+      padding: 8px 10px; border-radius: 10px; cursor: pointer;
+      font-family: inherit;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .action-btn:hover { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.24); }
+    .action-btn.safe {
+      color: #86efac; border-color: rgba(34,197,94,0.35);
+      background: rgba(34,197,94,0.1);
+    }
+    .action-btn.safe:hover { background: rgba(34,197,94,0.18); }
+    .action-btn:disabled { opacity: 0.5; cursor: default; }
+    .reasons-pending {
+      margin-top: 12px; font-size: 11px; color: #9ca3af; text-align: center;
+    }
   `;
 
   const CIRCUMFERENCE = 339.292; // 2 * PI * r (r = 54)
@@ -694,8 +728,35 @@
   }
 
   let lastData = null;
+  let lastPage = null;
 
-  function renderResult(data) {
+  const API_BASES = ["http://127.0.0.1:8000", "http://localhost:8000"];
+
+  async function apiFetch(path, options) {
+    let lastErr = "";
+    for (const base of API_BASES) {
+      try {
+        const resp = await fetch(`${base}${path}`, options);
+        if (!resp.ok) {
+          lastErr = `${resp.status}`;
+          continue;
+        }
+        return { ok: true, data: await resp.json(), base };
+      } catch (err) {
+        lastErr = err?.message || "network error";
+      }
+    }
+    return { ok: false, error: lastErr };
+  }
+
+  function sourceLabel(source) {
+    if (source === "cache") return "Cached result";
+    if (source === "user_override") return "Trusted by you";
+    return "Model";
+  }
+
+  function renderResult(data, opts) {
+    opts = opts || {};
     lastData = data;
     if (!els) return;
 
@@ -711,6 +772,8 @@
 
     const score = Number(data.trust_score);
     const scorePct = Math.max(0, Math.min(100, Math.round(score * 100)));
+    const source = String(data.source || "model");
+    const pendingReasons = !!opts.pendingReasons;
 
     // Human-readable reasons grouped by direction; strength -> bar width.
     const reasonList = Array.isArray(data.reasons) ? data.reasons : [];
@@ -737,8 +800,6 @@
 
     let featuresHtml = "";
     if (reasonList.length) {
-      // Split by role: primary = reasons supporting the verdict; minor =
-      // opposing signals, shown de-emphasized below.
       const primary = reasonList.filter((r) => r.role !== "minor");
       const minor = reasonList.filter((r) => r.role === "minor");
       const primaryTitle = isBad ? "Why this looks risky" : "Why this looks safe";
@@ -765,7 +826,25 @@
             ${groups}
           </div>
         </div>`;
+    } else if (pendingReasons) {
+      featuresHtml = `<div class="reasons-pending" id="tr-reasons-pending">Loading explanation\u2026</div>`;
     }
+
+    const showMarkSafe =
+      isBad && source !== "user_override" && !opts.hideMarkSafe;
+    const actionsHtml = showMarkSafe
+      ? `<div class="actions-row">
+           <button class="action-btn safe" id="tr-mark-safe" type="button">
+             This page is safe
+           </button>
+         </div>`
+      : source === "user_override"
+        ? `<div class="actions-row">
+             <button class="action-btn" id="tr-untrust" type="button">
+               Remove trust
+             </button>
+           </div>`
+        : "";
 
     els.result.innerHTML = `
       <div class="card">
@@ -780,6 +859,8 @@
             <div class="ring-label">Trust score</div>
           </div>
         </div>
+        <div class="source-chip ${escapeHtml(source)}">${escapeHtml(sourceLabel(source))}</div>
+        ${actionsHtml}
         ${featuresHtml}
       </div>`;
 
@@ -795,7 +876,6 @@
         toggle.addEventListener("click", () => {
           const nowOpen = reasons.classList.toggle("open");
           if (nowOpen) {
-            // (re)animate the bars each time the dropdown pops open
             shadow.querySelectorAll(".feature-fill").forEach((el) => {
               const pct = el.getAttribute("data-pct");
               el.style.width = "0%";
@@ -804,18 +884,74 @@
           }
         });
       }
+      const markSafe = shadow.getElementById("tr-mark-safe");
+      if (markSafe) {
+        markSafe.addEventListener("click", () => markPageSafe());
+      }
+      const untrust = shadow.getElementById("tr-untrust");
+      if (untrust) {
+        untrust.addEventListener("click", () => removeTrust());
+      }
     });
 
     setBadge(tone);
     if (netCtl) netCtl.setAccent(isBad ? "239,68,68" : "34,197,94");
   }
 
+  async function markPageSafe() {
+    const page = lastPage || scrapePage();
+    if (!page?.url) return;
+    const res = await apiFetch("/overrides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: page.url,
+        verdict: "safe",
+        scope: "origin",
+      }),
+    });
+    if (!res.ok) {
+      setStatus("Could not save override", "error");
+      return;
+    }
+    setStatus("Marked as safe", "done");
+    renderResult({
+      prediction: "safe",
+      trust_score: 1,
+      reasons: [
+        {
+          text: "You marked this site as safe",
+          strength: "high",
+          direction: "safe",
+        },
+      ],
+      source: "user_override",
+      override: res.data,
+    });
+  }
+
+  async function removeTrust() {
+    const id = lastData?.override?.id;
+    if (id == null) {
+      setStatus("No override to remove", "error");
+      return;
+    }
+    const res = await apiFetch(`/overrides/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      setStatus("Could not remove trust", "error");
+      return;
+    }
+    setStatus("Trust removed — rescanning\u2026", "loading");
+    await classifyAndDisplay();
+  }
+
   // -------------------------------------------------------------------------
-  // Classify
+  // Classify (fast verdict first, then explanations)
   // -------------------------------------------------------------------------
   async function classifyAndDisplay() {
     buildWidget();
     const page = scrapePage();
+    lastPage = page;
 
     if (!page.html && !page.text) {
       setStatus("No page content found", "error");
@@ -828,47 +964,61 @@
     setStatus("Analyzing page\u2026", "loading");
     setBadge("loading");
 
-    const endpoints = [
-      "http://127.0.0.1:8000/classify",
-      "http://localhost:8000/classify",
-    ];
+    const body = {
+      url: page.url,
+      html: page.html,
+      text: page.text,
+    };
 
-    let lastErr = "";
-    for (const url of endpoints) {
-      try {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            url: page.url,
-            html: page.html,
-            text: page.text,
-          }),
-        });
-        if (!resp.ok) {
-          lastErr = `${resp.status}`;
-          continue;
-        }
-        const data = await resp.json();
-        if (!data || !data.prediction) {
-          lastErr = "bad response";
-          continue;
-        }
-        setStatus("Analysis complete", "done");
-        renderResult(data);
-        setBusy(false);
-        return;
-      } catch (err) {
-        lastErr = err?.message || "network error";
-      }
+    // Fast path: prediction only (or cache / override).
+    const fast = await apiFetch("/classify?explain=0", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, explain: false }),
+    });
+
+    if (!fast.ok || !fast.data?.prediction) {
+      setStatus("Classify failed", "error");
+      setBadge("bad");
+      showSkeletonMessage(
+        `Unable to reach the classifier API (${fast.error || "bad response"}). Make sure Trustable is running.`,
+      );
+      setBusy(false);
+      return;
     }
 
-    setStatus("Classify failed", "error");
-    setBadge("bad");
-    showSkeletonMessage(
-      `Unable to reach the classifier API (${lastErr}). Make sure the local server is running on port 8000.`,
+    const data = fast.data;
+    const needsExplain =
+      data.source === "model" &&
+      (!Array.isArray(data.reasons) || data.reasons.length === 0);
+
+    renderResult(data, { pendingReasons: needsExplain });
+    setStatus(
+      data.source === "cache"
+        ? "Cached result"
+        : data.source === "user_override"
+          ? "Trusted by you"
+          : needsExplain
+            ? "Verdict ready — explaining\u2026"
+            : "Analysis complete",
+      needsExplain ? "loading" : "done",
     );
     setBusy(false);
+
+    if (!needsExplain) return;
+
+    // Second pass: full explanations (also fills disk cache).
+    const full = await apiFetch("/classify?explain=1", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, explain: true }),
+    });
+    if (!full.ok || !full.data?.prediction) {
+      setStatus("Verdict ready (explanation unavailable)", "done");
+      return;
+    }
+    renderResult(full.data);
+    setStatus("Analysis complete", "done");
   }
 
   // -------------------------------------------------------------------------
