@@ -58,9 +58,10 @@ _WEIGHT_MARKERS = (
 )
 
 # CUDA / NVIDIA runtime — must never ship in the CPU desktop bundle.
+# Do NOT use a bare "/cuda/" path filter — that drops torch/cuda/*.py which
+# CPU wheels still import at startup.
 _NVIDIA_MARKERS = (
     f"{os.sep}nvidia{os.sep}",
-    f"{os.sep}cuda{os.sep}",
     "nvidia-",
     "libcudart",
     "libcublas",

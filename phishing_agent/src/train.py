@@ -127,7 +127,7 @@ def main() -> None:
         collate_fn=collate, num_workers=0, pin_memory=(device == "cuda"),
     )
 
-    model = HybridPhishModel().to(device)
+    model = HybridPhishModel(pretrained=True).to(device)
 
     # Class-weighted loss from the training label distribution.
     labels = train_df["label"].to_numpy()

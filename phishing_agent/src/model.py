@@ -24,6 +24,40 @@ import torch
 from torch import nn
 
 
+def build_encoder(model_name: str, model_dir: Path | None = None):
+    """Construct the transformer encoder **without downloading weights**.
+
+    Inference loads fine-tuned weights from ``model.pt`` via ``load_state_dict``.
+    Training still calls ``from_pretrained`` separately when it needs hub weights.
+    """
+    from transformers import AutoConfig, AutoModel
+
+    model_dir_path = Path(model_dir) if model_dir is not None else None
+    if model_dir_path is not None and (model_dir_path / "config.json").is_file():
+        cfg = AutoConfig.from_pretrained(str(model_dir_path), local_files_only=True)
+        return AutoModel.from_config(cfg)
+
+    # Prefer a cached config if present (dev machines); never require the hub
+    # just to learn the architecture.
+    try:
+        cfg = AutoConfig.from_pretrained(model_name, local_files_only=True)
+        return AutoModel.from_config(cfg)
+    except Exception:
+        pass
+
+    name = (model_name or "").lower()
+    if "distilbert" in name:
+        from transformers import DistilBertConfig
+
+        return AutoModel.from_config(DistilBertConfig())
+
+    raise RuntimeError(
+        f"Cannot build encoder for {model_name!r} offline. "
+        "Re-pack the checkpoint with config.json (save writes it) "
+        "or place a HuggingFace config in the local transformers cache."
+    )
+
+
 class HybridPhishModel(nn.Module):
     def __init__(
         self,
@@ -32,18 +66,25 @@ class HybridPhishModel(nn.Module):
         mlp_hidden: int = config.MLP_HIDDEN,
         dropout: float = config.DROPOUT,
         encoder=None,
+        *,
+        pretrained: bool = False,
+        model_dir: Path | None = None,
     ) -> None:
         super().__init__()
 
         self.model_name = model_name
         self.num_features = num_features
         if encoder is not None:
-            # Injected encoder (used for offline tests to avoid weight downloads).
+            # Injected encoder (tests / offline load).
             self.encoder = encoder
-        else:
+        elif pretrained:
+            # Training path: pull base weights from the hub / local HF cache.
             from transformers import AutoModel
 
             self.encoder = AutoModel.from_pretrained(model_name)
+        else:
+            # Inference / packaged app: architecture only; weights from model.pt.
+            self.encoder = build_encoder(model_name, model_dir)
         enc_dim = self.encoder.config.hidden_size
 
         self.feature_mlp = nn.Sequential(
@@ -88,6 +129,8 @@ def save(model: HybridPhishModel, tokenizer, out_dir: Path = config.MODEL_DIR) -
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.save(model.state_dict(), out_dir / "model.pt")
     tokenizer.save_pretrained(out_dir)
+    # Encoder config only (no hub weights) so packaged loads stay offline.
+    model.encoder.config.to_json_file(str(out_dir / "config.json"))
     meta = {
         "model_name": model.model_name,
         "num_features": model.num_features,
@@ -110,6 +153,8 @@ def load(model_dir: Path = config.MODEL_DIR, device: str | None = None):
         num_features=meta["num_features"],
         mlp_hidden=meta.get("mlp_hidden", config.MLP_HIDDEN),
         dropout=meta.get("dropout", config.DROPOUT),
+        pretrained=False,
+        model_dir=model_dir,
     )
     # weights_only=True avoids arbitrary pickle execution from a compromised pack.
     try:
@@ -125,7 +170,7 @@ def load(model_dir: Path = config.MODEL_DIR, device: str | None = None):
     model.to(device)
     model.eval()
 
-    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
     return model, tokenizer, device
 
 

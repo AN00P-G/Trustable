@@ -89,7 +89,14 @@ def test_model_forward() -> None:
         modelmod.save(net, _StubTok(), out_dir)
         assert (out_dir / "model.pt").exists()
         assert (out_dir / "meta.json").exists()
-    print("[ok] model save round-trip")
+        assert (out_dir / "config.json").exists()
+
+        # Offline architecture build (no hub) for packaged inference.
+        enc = modelmod.build_encoder("distilbert-base-uncased", model_dir=out_dir)
+        assert enc is not None
+        enc2 = modelmod.build_encoder("distilbert-base-uncased", model_dir=None)
+        assert enc2 is not None
+    print("[ok] model save round-trip + offline encoder build")
 
 
 def test_store_overrides_and_cache() -> None:

@@ -295,6 +295,9 @@ def classify():
                 "model": model_pack.status(),
             }
         ), 503
+    except Exception as exc:
+        print(f"[classify] model load/init failed: {exc}", flush=True)
+        return jsonify({"error": f"model load failed: {exc}"}), 500
     if do_explain:
         result = explainer.explain(url, html)
     else:

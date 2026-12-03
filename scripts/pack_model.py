@@ -50,6 +50,16 @@ def required_files() -> list[Path]:
     ]
 
 
+def optional_pack_files() -> list[Path]:
+    """Included when present so offline loads don't need HuggingFace."""
+    best = SRC / "checkpoints" / "best"
+    return [
+        best / "config.json",
+        best / "special_tokens_map.json",
+        best / "vocab.txt",
+    ]
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -83,6 +93,9 @@ def pack(out_dir: Path, version: str) -> tuple[Path, Path]:
         (SRC / "cache" / "scaler.joblib", "cache/scaler.joblib"),
         (SRC / "cache" / "feature_background.npy", "cache/feature_background.npy"),
     ]
+    for path in optional_pack_files():
+        if path.is_file():
+            members.append((path, str(path.relative_to(SRC)).replace("\\", "/")))
 
     version_marker = out_dir / "MODEL_PACK_VERSION"
     version_marker.write_text(version + "\n", encoding="utf-8")
