@@ -24,13 +24,33 @@
   let lastRecordTs = 0; // client time we last saw a record (for Extension pill)
   let sse = null;
   let pollTimer = null;
+  let apiToken = null;
+  const TOKEN_HEADER = "X-Trustable-Token";
 
   // ------------------------------------------------------------------- utils
   function escapeHtml(str) {
     return String(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  async function ensureToken() {
+    if (apiToken) return apiToken;
+    const resp = await fetch("/session", { cache: "no-store" });
+    if (!resp.ok) throw new Error("session " + resp.status);
+    const data = await resp.json();
+    if (!data.token) throw new Error("no token");
+    apiToken = data.token;
+    return apiToken;
+  }
+
+  async function apiFetch(path, options = {}) {
+    const token = await ensureToken();
+    const headers = { ...(options.headers || {}), [TOKEN_HEADER]: token };
+    return fetch(path, { ...options, headers });
   }
 
   function prettyUrl(url) {
@@ -155,7 +175,7 @@
         </div>
       </div>
       <div class="card-main">
-        <div class="card-url" title="${escapeHtml(item.url)}">
+        <div class="card-url" data-url="1">
           <span class="card-host">${escapeHtml(host)}</span>${escapeHtml(path)}
         </div>
         <div class="card-time">${timeAgo(item.ts)}</div>
@@ -164,6 +184,9 @@
         </div>
         ${reasonsHtml(reasonList, isBad, item.id)}
       </div>`;
+
+    const urlEl = card.querySelector("[data-url]");
+    if (urlEl) urlEl.title = String(item.url || "");
 
     requestAnimationFrame(() => {
       const ring = card.querySelector("[data-ring]");
@@ -215,9 +238,11 @@
   }
 
   // --------------------------------------------------------------- feed src
-  function connectSSE() {
+  async function connectSSE() {
     try {
-      sse = new EventSource("/events");
+      await ensureToken();
+      // EventSource cannot set headers; token query is loopback-only on the server.
+      sse = new EventSource(`/events?token=${encodeURIComponent(apiToken)}`);
     } catch {
       startPolling();
       return;
@@ -238,9 +263,7 @@
       } catch {
         backlog = [];
       }
-      // Oldest first at the bottom -> render newest first at the top.
       backlog.forEach((item) => addRecord(item, false));
-      // Re-order so newest is on top (snapshot came oldest->newest appended).
       const cards = Array.from(feedEl.children);
       cards.reverse().forEach((c) => feedEl.appendChild(c));
     });
@@ -256,7 +279,6 @@
 
     sse.addEventListener("error", () => {
       setPill(pillServer, "bad", "Server reconnecting");
-      // EventSource auto-reconnects; also start a polling fallback meanwhile.
       if (!pollTimer) startPolling();
     });
   }
@@ -265,7 +287,7 @@
     if (pollTimer) return;
     const poll = async () => {
       try {
-        const resp = await fetch(`/history?since=${lastId}`, { cache: "no-store" });
+        const resp = await apiFetch(`/history?since=${lastId}`, { cache: "no-store" });
         if (!resp.ok) throw new Error(String(resp.status));
         const data = await resp.json();
         setPill(pillServer, "ok", "Server connected");
@@ -283,7 +305,7 @@
 
   async function loadBrowsers() {
     try {
-      const resp = await fetch("/browsers", { cache: "no-store" });
+      const resp = await apiFetch("/browsers", { cache: "no-store" });
       if (!resp.ok) throw new Error(String(resp.status));
       const data = await resp.json();
       const items = data.items || [];
@@ -315,7 +337,7 @@
     btn.disabled = true;
     btn.textContent = "Launching…";
     try {
-      const resp = await fetch("/browsers/launch", {
+      const resp = await apiFetch("/browsers/launch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: btn.dataset.launch }),
@@ -347,9 +369,9 @@
   async function loadSettingsPanel() {
     try {
       const [cfgResp, ovResp, setResp] = await Promise.all([
-        fetch("/config", { cache: "no-store" }),
-        fetch("/overrides", { cache: "no-store" }),
-        fetch("/settings", { cache: "no-store" }),
+        apiFetch("/config", { cache: "no-store" }),
+        apiFetch("/overrides", { cache: "no-store" }),
+        apiFetch("/settings", { cache: "no-store" }),
       ]);
       const cfg = cfgResp.ok ? await cfgResp.json() : {};
       const overrides = ovResp.ok ? (await ovResp.json()).items || [] : [];
@@ -412,7 +434,7 @@
   settingsBody.addEventListener("change", async (e) => {
     const input = e.target.closest('input[name="depth"]');
     if (!input) return;
-    await fetch("/settings", {
+    await apiFetch("/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ explain_depth: input.value }),
@@ -423,18 +445,18 @@
   settingsBody.addEventListener("click", async (e) => {
     const del = e.target.closest("[data-del-ov]");
     if (del) {
-      await fetch(`/overrides/${del.dataset.delOv}`, { method: "DELETE" });
+      await apiFetch(`/overrides/${del.dataset.delOv}`, { method: "DELETE" });
       loadSettingsPanel();
       return;
     }
     if (e.target.id === "btn-clear-cache") {
-      await fetch("/cache", { method: "DELETE" });
+      await apiFetch("/cache", { method: "DELETE" });
       e.target.textContent = "Cache cleared";
       setTimeout(() => (e.target.textContent = "Clear result cache"), 1200);
       return;
     }
     if (e.target.id === "btn-clear-overrides") {
-      await fetch("/overrides", { method: "DELETE" });
+      await apiFetch("/overrides", { method: "DELETE" });
       loadSettingsPanel();
     }
   });

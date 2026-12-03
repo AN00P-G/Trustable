@@ -461,6 +461,10 @@
     }
     .action-btn.safe:hover { background: rgba(34,197,94,0.18); }
     .action-btn:disabled { opacity: 0.5; cursor: default; }
+    .action-btn.confirm-warn {
+      color: #fbbf24; border-color: rgba(251,191,36,0.4);
+      background: rgba(251,191,36,0.12);
+    }
     .reasons-pending {
       margin-top: 12px; font-size: 11px; color: #9ca3af; text-align: center;
     }
@@ -476,7 +480,28 @@
     return String(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function bgApi(action, payload) {
+    return new Promise((resolve) => {
+      if (!hasChrome || !chrome.runtime?.sendMessage) {
+        resolve({ ok: false, error: "extension background unavailable" });
+        return;
+      }
+      chrome.runtime.sendMessage({ action, ...(payload || {}) }, (resp) => {
+        if (chrome.runtime.lastError) {
+          resolve({
+            ok: false,
+            error: chrome.runtime.lastError.message || "messaging error",
+          });
+          return;
+        }
+        resolve(resp || { ok: false, error: "empty response" });
+      });
+    });
   }
 
   function buildWidget() {
@@ -486,7 +511,8 @@
     host.id = "trustable-widget-host";
     // Keep the host itself out of the layout flow.
     host.style.cssText = "all: initial; position: fixed; z-index: 2147483647;";
-    const shadow = host.attachShadow({ mode: "open" });
+    // Closed shadow prevents page scripts from clicking "This page is safe".
+    const shadow = host.attachShadow({ mode: "closed" });
 
     const style = document.createElement("style");
     style.textContent = STYLES;
@@ -551,6 +577,7 @@
 
     els = {
       host,
+      shadow,
       root,
       panel: shadow.getElementById("tr-panel"),
       fab: shadow.getElementById("tr-fab"),
@@ -730,25 +757,6 @@
   let lastData = null;
   let lastPage = null;
 
-  const API_BASES = ["http://127.0.0.1:8000", "http://localhost:8000"];
-
-  async function apiFetch(path, options) {
-    let lastErr = "";
-    for (const base of API_BASES) {
-      try {
-        const resp = await fetch(`${base}${path}`, options);
-        if (!resp.ok) {
-          lastErr = `${resp.status}`;
-          continue;
-        }
-        return { ok: true, data: await resp.json(), base };
-      } catch (err) {
-        lastErr = err?.message || "network error";
-      }
-    }
-    return { ok: false, error: lastErr };
-  }
-
   function sourceLabel(source) {
     if (source === "cache") return "Cached result";
     if (source === "user_override") return "Trusted by you";
@@ -832,10 +840,11 @@
 
     const showMarkSafe =
       isBad && source !== "user_override" && !opts.hideMarkSafe;
+    const confirmMark = !!opts.confirmMarkSafe;
     const actionsHtml = showMarkSafe
       ? `<div class="actions-row">
-           <button class="action-btn safe" id="tr-mark-safe" type="button">
-             This page is safe
+           <button class="action-btn ${confirmMark ? "confirm-warn" : "safe"}" id="tr-mark-safe" type="button">
+             ${confirmMark ? "Click again to confirm" : "This page is safe"}
            </button>
          </div>`
       : source === "user_override"
@@ -864,7 +873,7 @@
         ${featuresHtml}
       </div>`;
 
-    const shadow = els.host.shadowRoot;
+    const shadow = els.shadow;
     requestAnimationFrame(() => {
       const ring = shadow.getElementById("tr-ring");
       if (ring) ring.style.strokeDashoffset = String(CIRCUMFERENCE * (1 - scorePct / 100));
@@ -886,7 +895,14 @@
       }
       const markSafe = shadow.getElementById("tr-mark-safe");
       if (markSafe) {
-        markSafe.addEventListener("click", () => markPageSafe());
+        markSafe.addEventListener("click", () => {
+          if (!opts.confirmMarkSafe) {
+            // Two-step confirm so a single synthetic click cannot trust a site.
+            renderResult(data, { confirmMarkSafe: true });
+            return;
+          }
+          markPageSafe();
+        });
       }
       const untrust = shadow.getElementById("tr-untrust");
       if (untrust) {
@@ -901,15 +917,7 @@
   async function markPageSafe() {
     const page = lastPage || scrapePage();
     if (!page?.url) return;
-    const res = await apiFetch("/overrides", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url: page.url,
-        verdict: "safe",
-        scope: "origin",
-      }),
-    });
+    const res = await bgApi("apiMarkSafe", { url: page.url, scope: "origin" });
     if (!res.ok) {
       setStatus("Could not save override", "error");
       return;
@@ -936,7 +944,7 @@
       setStatus("No override to remove", "error");
       return;
     }
-    const res = await apiFetch(`/overrides/${id}`, { method: "DELETE" });
+    const res = await bgApi("apiRemoveTrust", { id });
     if (!res.ok) {
       setStatus("Could not remove trust", "error");
       return;
@@ -946,7 +954,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Classify (fast verdict first, then explanations)
+  // Classify (fast verdict first, then explanations) via background proxy
   // -------------------------------------------------------------------------
   async function classifyAndDisplay() {
     buildWidget();
@@ -964,17 +972,11 @@
     setStatus("Analyzing page\u2026", "loading");
     setBadge("loading");
 
-    const body = {
+    const fast = await bgApi("apiClassify", {
       url: page.url,
       html: page.html,
       text: page.text,
-    };
-
-    // Fast path: prediction only (or cache / override).
-    const fast = await apiFetch("/classify?explain=0", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, explain: false }),
+      explain: false,
     });
 
     if (!fast.ok || !fast.data?.prediction) {
@@ -1007,11 +1009,11 @@
 
     if (!needsExplain) return;
 
-    // Second pass: full explanations (also fills disk cache).
-    const full = await apiFetch("/classify?explain=1", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, explain: true }),
+    const full = await bgApi("apiClassify", {
+      url: page.url,
+      html: page.html,
+      text: page.text,
+      explain: true,
     });
     if (!full.ok || !full.data?.prediction) {
       setStatus("Verdict ready (explanation unavailable)", "done");

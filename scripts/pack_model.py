@@ -94,10 +94,14 @@ def pack(out_dir: Path, version: str) -> tuple[Path, Path]:
 
     digest = sha256_file(tar_path)
     sha_path.write_text(f"{digest}  {tar_path.name}\n", encoding="utf-8")
+    # Pinned digest checked into the repo for CI (independent of Release sidecar).
+    pinned = ROOT / "model_pack" / "SHA256"
+    pinned.write_text(f"{digest}\n", encoding="utf-8")
     version_marker.unlink(missing_ok=True)
 
     print(f"Wrote {tar_path} ({tar_path.stat().st_size / 1e6:.1f} MB)")
     print(f"Wrote {sha_path}")
+    print(f"Wrote {pinned}")
     print(f"SHA256: {digest}")
     return tar_path, sha_path
 

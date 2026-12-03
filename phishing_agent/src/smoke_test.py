@@ -120,10 +120,68 @@ def test_store_overrides_and_cache() -> None:
     print("[ok] overrides + disk cache")
 
 
+def test_auth_and_launch_validation() -> None:
+    import os
+    import tempfile as tf
+
+    # Isolate token file from the developer's real data dir.
+    with tf.TemporaryDirectory() as tmp:
+        os.environ["TRUSTABLE_DATA_DIR"] = tmp
+        import importlib
+
+        import auth
+        import browsers
+
+        importlib.reload(auth)
+
+        token = auth.get_or_create_token()
+        assert token and len(token) >= 16
+        assert (Path(tmp) / "api_token").is_file()
+
+        from flask import Flask
+
+        import server
+
+        importlib.reload(server)
+        client = server.app.test_client()
+
+        # Mutating / sensitive routes reject missing token.
+        r = client.post("/overrides", json={"url": "https://evil.example", "verdict": "safe"})
+        assert r.status_code == 401, r.status_code
+
+        r = client.post(
+            "/overrides",
+            json={"url": "https://ok.example", "verdict": "safe"},
+            headers={auth.TOKEN_HEADER: token},
+        )
+        assert r.status_code == 201, r.get_json()
+
+        # Launch URL validation
+        ok, _ = browsers.validate_launch_url("https://example.com")
+        assert ok
+        bad, err = browsers.validate_launch_url("file:///etc/passwd")
+        assert not bad and "scheme" in err
+        bad2, _ = browsers.validate_launch_url("--disable-web-security")
+        assert not bad2
+
+        # Session endpoint is loopback-only (test client is typically 127.0.0.1)
+        s = client.get("/session")
+        assert s.status_code == 200
+        assert s.get_json().get("token") == token
+
+        # CORS must not echo *
+        health = client.get("/health", headers={"Origin": "https://evil.example"})
+        assert health.headers.get("Access-Control-Allow-Origin") != "*"
+        assert "Access-Control-Allow-Private-Network" not in health.headers
+
+    print("[ok] auth + launch validation")
+
+
 def main() -> int:
     test_features()
     test_model_forward()
     test_store_overrides_and_cache()
+    test_auth_and_launch_validation()
     print("\nAll smoke tests passed.")
     return 0
 

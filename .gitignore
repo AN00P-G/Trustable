@@ -19,3 +19,12 @@ phishing_agent/src/checkpoints/
 dist/
 *.tar.gz
 *.tar.gz.sha256
+
+# Secrets / credentials
+.env
+.env.*
+*.pem
+*.key
+credentials*
+**/secrets/
+**/api_token

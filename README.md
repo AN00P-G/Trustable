@@ -252,11 +252,14 @@ uv sync --extra desktop
 uv run pyinstaller desktop/trustable.spec
 ```
 
-| OS | Artifact |
-|----|----------|
-| Windows | `dist/Trustable/Trustable.exe` |
-| macOS | `dist/Trustable.app` |
-| Linux | `dist/Trustable/Trustable` |
+| OS | Local build | CI / Release asset |
+|----|-------------|-------------------|
+| Windows | `dist/Trustable/Trustable.exe` | `trustable-windows.zip` |
+| macOS | `dist/Trustable.app` | `trustable-macos.zip` |
+| Linux | `dist/Trustable/Trustable` | `trustable-linux.tar.gz` |
+
+CI uploads **one archive per OS** (not the unpacked tree) to avoid Release
+upload failures from huge dependency file counts.
 
 If the app starts without bundled weights, it tries a **first-run download** of
 the same pinned pack into the OS data directory (still SHA256-verified).
@@ -299,7 +302,21 @@ and are overridable via environment variables, e.g.:
 | `PHISH_MAX_TOKENS` | 256 | transformer sequence length |
 | `PHISH_BATCH_SIZE` | 16 | training batch size |
 | `PHISH_EPOCHS` | 3 | training epochs |
-| `PHISH_EXPLAIN_METHODS` | `lime,shap` | explanation methods |
+| `PHISH_EXPLAIN_METHODS` | `lime` | explanation methods (live default) |
+
+---
+
+## Security
+
+Trustable is designed to stay **local**. Runtime defaults:
+
+- Classifier binds **`127.0.0.1` only**.
+- Sensitive API routes require header **`X-Trustable-Token`** (token file under the OS app data dir). The dashboard and extension background fetch it via loopback `GET /session`.
+- **No wildcard CORS** and **no** `Access-Control-Allow-Private-Network` — random websites cannot call the API.
+- The widget uses a **closed** Shadow DOM; content scripts never call the API directly (background proxy). **This page is safe** needs a second confirm click.
+- Model weights are **not downloaded at runtime**. Use a packaged build (CI injects the pinned pack) or place `checkpoints/best` + scaler locally. Pack integrity is checked against committed [`model_pack/SHA256`](model_pack/SHA256).
+- Browser Launch uses Chromium `--load-extension` with an **unsigned** companion extension in a Trustable profile — treat that profile as trusted software you control.
+- `joblib` scaler loading remains a pickle-shaped format; only load packs you built or verified.
 
 ---
 
@@ -317,6 +334,7 @@ Trustable/
 │       ├── explain.py        # unified SHAP + LIME contributions (cached)
 │       ├── reasons.py        # contributions -> human-readable reason statements
 │       ├── server.py         # Flask /classify + overrides + cache APIs
+│       ├── auth.py           # localhost API token + CORS allowlist + rate limits
 │       ├── store.py          # SQLite overrides + disk result cache
 │       ├── browsers.py       # discover/launch Chromium with --load-extension
 │       ├── model_pack.py     # download/verify/ensure versioned model packs

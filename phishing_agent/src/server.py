@@ -10,17 +10,14 @@ and returns::
         "source": "model" | "cache" | "user_override"
     }
 
-Lookup order for ``/classify``:
-    1. User overrides (origin / exact URL)
-    2. Persistent disk cache (url + content-hash)
-    3. Model (+ optional explanations)
-
-``explain=0`` (query or JSON body) returns a fast prediction without SHAP/LIME;
-the widget can then request a full explain pass.
+Sensitive routes require ``X-Trustable-Token`` (see ``auth.py``). CORS is
+restricted to the local dashboard origins; the extension talks via its
+background service worker (no page-origin CORS).
 """
 
 from __future__ import annotations
 
+import auth
 import config
 import dashboard
 import model_pack
@@ -30,34 +27,40 @@ from store import get_store
 
 app = Flask(__name__)
 app.register_blueprint(dashboard.dash_bp)
+app.config["MAX_CONTENT_LENGTH"] = auth.MAX_CLASSIFY_BODY_BYTES
 
 # Load the model + explainer once at startup.
 _explainer: Explainer | None = None
+
+# Ensure a token exists as soon as the app module loads.
+auth.get_or_create_token()
 
 
 def get_explainer() -> Explainer:
     global _explainer
     if _explainer is None:
-        model_pack.ensure_model(download=True)
+        # Local-only: never silently download weights at runtime.
+        model_pack.ensure_model(download=False)
         _explainer = Explainer()
     return _explainer
 
 
 @app.after_request
 def add_cors_headers(response):
-    response.headers.add("Access-Control-Allow-Origin", "*")
-    response.headers.add("Access-Control-Allow-Headers", "Content-Type")
-    response.headers.add(
-        "Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS"
-    )
-    response.headers.add("Access-Control-Allow-Private-Network", "true")
-    return response
+    return auth.apply_cors(response)
 
 
 @app.route("/classify", methods=["OPTIONS"])
 @app.route("/overrides", methods=["OPTIONS"])
 @app.route("/overrides/<int:override_id>", methods=["OPTIONS"])
 @app.route("/cache", methods=["OPTIONS"])
+@app.route("/session", methods=["OPTIONS"])
+@app.route("/browsers", methods=["OPTIONS"])
+@app.route("/browsers/launch", methods=["OPTIONS"])
+@app.route("/settings", methods=["OPTIONS"])
+@app.route("/history", methods=["OPTIONS"])
+@app.route("/events", methods=["OPTIONS"])
+@app.route("/config", methods=["OPTIONS"])
 def cors_preflight(**_kwargs):
     return make_response("", 204)
 
@@ -67,8 +70,15 @@ def health():
     return jsonify({"status": "ok", "model": config.MODEL_NAME})
 
 
+@app.get("/session")
+def session_token():
+    """Return the API token to loopback clients only (dashboard + extension SW)."""
+    if not auth.is_loopback_request():
+        return jsonify({"error": "forbidden"}), 403
+    return jsonify({"token": auth.get_or_create_token()})
+
+
 def _want_explain(payload: dict) -> bool:
-    # Query string wins, then JSON body, then config default.
     q = request.args.get("explain")
     if q is not None:
         return q not in ("0", "false", "False", "no")
@@ -103,6 +113,7 @@ def _override_response(url: str, ov: dict) -> dict:
 
 
 @app.post("/classify")
+@auth.require_token
 def classify():
     payload = request.get_json(force=True, silent=True) or {}
     url = payload.get("url", "") or ""
@@ -112,14 +123,16 @@ def classify():
     if not html and not url and not text:
         return jsonify({"error": "missing url/html/text"}), 400
 
-    # Fallback: only visible text provided (no HTML to parse). Wrap it so the
-    # feature extractor still runs (numeric features will be near-empty).
+    if len(html) > config.HTML_MAX_CHARS:
+        html = html[: config.HTML_MAX_CHARS]
+
+    # Fallback: only visible text provided (no HTML to parse).
     if not html and text:
         html = f"<html><body>{text}</body></html>"
 
     store = get_store()
 
-    # 1) User overrides (false-positive / trusted sites).
+    # 1) User overrides
     ov = store.lookup_override(url) if url else None
     if ov is not None:
         out = _override_response(url, ov)
@@ -135,7 +148,7 @@ def classify():
         )
         return jsonify(out)
 
-    # 2) Disk cache: same URL + unchanged HTML.
+    # 2) Disk cache
     cached = store.cache_get(url, html)
     if cached is not None:
         out = {
@@ -157,14 +170,18 @@ def classify():
         )
         return jsonify(out)
 
-    # 3) Model (+ optional explanations).
-    explainer = get_explainer()
+    # 3) Model (+ optional explanations)
     do_explain = _want_explain(payload)
+    if do_explain:
+        rl_key = request.remote_addr or "local"
+        if not auth.allow_explain(rl_key):
+            return jsonify({"error": "explain rate limit exceeded"}), 429
+
+    explainer = get_explainer()
     if do_explain:
         result = explainer.explain(url, html)
     else:
         result = explainer.predict_only(url, html)
-        # Drop heavy internals before responding.
         result = {
             "prediction": result["prediction"],
             "trust_score": result["trust_score"],
@@ -178,7 +195,6 @@ def classify():
         "source": "model",
     }
 
-    # Only persist full (explained) results so a fast hit isn't stuck without reasons.
     if do_explain:
         store.cache_put(
             url=url,
@@ -204,15 +220,14 @@ def classify():
     return jsonify(out)
 
 
-# --------------------------------------------------------------------------- #
-# Overrides API
-# --------------------------------------------------------------------------- #
 @app.get("/overrides")
+@auth.require_token
 def list_overrides():
     return jsonify({"items": get_store().list_overrides()})
 
 
 @app.post("/overrides")
+@auth.require_token
 def add_override():
     payload = request.get_json(force=True, silent=True) or {}
     url = payload.get("url", "") or ""
@@ -220,14 +235,13 @@ def add_override():
         return jsonify({"error": "missing url"}), 400
     verdict = payload.get("verdict", "safe") or "safe"
     scope = payload.get("scope", "origin") or "origin"
-    note = payload.get("note", "") or ""
+    note = (payload.get("note", "") or "")[:500]
     item = get_store().add_override(url=url, verdict=verdict, scope=scope, note=note)
-    # Bust cache entries for this origin so the override wins immediately.
-    # (Simple approach: leave cache; lookup_override runs first.)
     return jsonify(item), 201
 
 
 @app.delete("/overrides/<int:override_id>")
+@auth.require_token
 def delete_override(override_id: int):
     ok = get_store().remove_override(override_id)
     if not ok:
@@ -236,25 +250,21 @@ def delete_override(override_id: int):
 
 
 @app.delete("/overrides")
+@auth.require_token
 def clear_overrides():
     n = get_store().clear_overrides()
     return jsonify({"deleted": n})
 
 
-# --------------------------------------------------------------------------- #
-# Cache API
-# --------------------------------------------------------------------------- #
 @app.delete("/cache")
+@auth.require_token
 def clear_cache():
     n = get_store().cache_clear()
     return jsonify({"deleted": n})
 
 
 if __name__ == "__main__":
-    # Warm up the model before serving so the first request isn't slow.
     print("Loading phishing model...")
     get_explainer()
     print("Ready. Serving on http://127.0.0.1:8000")
-    # threaded=True so the SSE /events stream can hold a connection per client
-    # while other requests (e.g. /classify) are still served.
     app.run(host="127.0.0.1", port=8000, debug=False, threaded=True)

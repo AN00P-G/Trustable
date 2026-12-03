@@ -30,6 +30,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+import auth
 import browsers
 import config
 from flask import Blueprint, Response, jsonify, request, send_from_directory
@@ -133,6 +134,7 @@ def web_asset(filename: str):
 
 
 @dash_bp.get("/history")
+@auth.require_token
 def history():
     try:
         since = int(request.args.get("since", "0"))
@@ -150,11 +152,13 @@ def history():
 
 
 @dash_bp.get("/config")
+@auth.require_token
 def get_config():
     return jsonify(_config_snapshot())
 
 
 @dash_bp.get("/browsers")
+@auth.require_token
 def list_browsers():
     settings = browsers.load_settings()
     selected = set(settings.get("selected_browsers") or [])
@@ -171,32 +175,45 @@ def list_browsers():
 
 
 @dash_bp.post("/browsers/launch")
+@auth.require_token
 def launch_browser():
     payload = request.get_json(force=True, silent=True) or {}
     browser_id = payload.get("id") or payload.get("browser_id") or ""
     if not browser_id:
         return jsonify({"error": "missing browser id"}), 400
-    result = browsers.launch_browser(browser_id, url=payload.get("url"))
+    known = {b["id"] for b in browsers.discover_browsers()}
+    if browser_id not in known:
+        return jsonify({"error": f"browser not found: {browser_id}"}), 400
+    raw_url = payload.get("url")
+    if raw_url:
+        ok, err = browsers.validate_launch_url(raw_url)
+        if not ok:
+            return jsonify({"error": err}), 400
+    result = browsers.launch_browser(browser_id, url=raw_url or None)
     status = 200 if result.get("ok") else 400
     return jsonify(result), status
 
 
 @dash_bp.get("/settings")
+@auth.require_token
 def get_settings():
     return jsonify(browsers.load_settings())
 
 
 @dash_bp.post("/settings")
+@auth.require_token
 def post_settings():
     payload = request.get_json(force=True, silent=True) or {}
     current = browsers.load_settings()
     if "selected_browsers" in payload:
-        current["selected_browsers"] = list(payload["selected_browsers"] or [])
+        known = {b["id"] for b in browsers.discover_browsers()}
+        current["selected_browsers"] = [
+            b for b in list(payload["selected_browsers"] or []) if b in known
+        ]
     if "explain_depth" in payload:
         depth = payload["explain_depth"]
         if depth in ("fast", "balanced", "deep"):
             current["explain_depth"] = depth
-            # Apply live explain methods for this process.
             if depth == "fast":
                 config.EXPLAIN_METHODS = ("lime",)
             elif depth == "deep":
@@ -208,10 +225,12 @@ def post_settings():
 
 
 @dash_bp.get("/events")
+@auth.require_token
 def events():
     """Server-Sent Events: emit a priming snapshot, then live records.
 
     Requires the server to run with ``threaded=True`` (one thread per client).
+    Auth is checked once at connect time via ``require_token``.
     """
 
     def stream():
@@ -220,14 +239,12 @@ def events():
             backlog = list(_history)
             _subscribers.add(q)
         try:
-            # Prime the client with whatever history we already have.
             yield f"event: snapshot\ndata: {json.dumps(backlog)}\n\n"
             while True:
                 try:
                     item = q.get(timeout=15)
                     yield f"event: record\ndata: {json.dumps(item)}\n\n"
                 except queue.Empty:
-                    # Keep-alive comment so proxies/clients don't time out.
                     yield ": keep-alive\n\n"
         finally:
             with _lock:

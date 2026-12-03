@@ -32,9 +32,18 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-HOST = os.environ.get("TRUSTABLE_HOST", "127.0.0.1")
+# Force loopback only — never bind the classifier to a public interface.
+_raw_host = os.environ.get("TRUSTABLE_HOST", "127.0.0.1").strip() or "127.0.0.1"
+HOST = "127.0.0.1" if _raw_host not in {"127.0.0.1", "localhost", "::1"} else (
+    "127.0.0.1" if _raw_host == "localhost" else _raw_host
+)
+if _raw_host not in {"127.0.0.1", "localhost", "::1"}:
+    print(
+        f"Refusing non-loopback TRUSTABLE_HOST={_raw_host!r}; binding 127.0.0.1",
+        flush=True,
+    )
 PORT = int(os.environ.get("TRUSTABLE_PORT", "8000"))
-BASE_URL = f"http://{HOST}:{PORT}"
+BASE_URL = f"http://127.0.0.1:{PORT}" if HOST in {"127.0.0.1", "::1"} else f"http://{HOST}:{PORT}"
 HEALTH_URL = f"{BASE_URL}/health"
 WINDOW_TITLE = "Trustable"
 
@@ -65,7 +74,7 @@ def _start_server() -> None:
     import server  # noqa: WPS433  (imports torch/transformers; heavy, lazy on purpose)
 
     print("Ensuring model pack is present...", flush=True)
-    model_pack.ensure_model(download=True)
+    model_pack.ensure_model(download=False)
     print("Loading phishing model...", flush=True)
     server.get_explainer()
     print(f"Model ready. Serving dashboard on {BASE_URL}", flush=True)

@@ -36,9 +36,31 @@ datas = [
 binaries = []
 hiddenimports = []
 
+# Paths that must never be bundled (tests, docs, examples) — they explode
+# file counts and caused EMFILE on GitHub Releases uploads.
+_SKIP_SUBSTR = (
+    f"{os.sep}tests{os.sep}",
+    f"{os.sep}test{os.sep}",
+    f"{os.sep}testing{os.sep}",
+    f"{os.sep}_tests{os.sep}",
+    f"{os.sep}examples{os.sep}",
+    f"{os.sep}example{os.sep}",
+    f"{os.sep}doc{os.sep}",
+    f"{os.sep}docs{os.sep}",
+    f"{os.sep}benchmarks{os.sep}",
+)
+
+
+def _keep_data_item(item) -> bool:
+    # collect_all yields (src, dest) tuples
+    src = item[0] if isinstance(item, (tuple, list)) else str(item)
+    src_norm = src.replace("/", os.sep).replace("\\", os.sep).lower()
+    return not any(tok in src_norm for tok in _SKIP_SUBSTR)
+
+
 # The agent modules are imported dynamically at runtime from the bundled data
 # dir, so PyInstaller can't discover their third-party deps by static analysis.
-# Pull each heavy package in wholesale (code + data files + submodules).
+# Pull each heavy package in wholesale, then drop test/doc trees.
 _COLLECT = [
     "torch",
     "transformers",
@@ -63,7 +85,7 @@ _COLLECT = [
 for _pkg in _COLLECT:
     try:
         d, b, h = collect_all(_pkg)
-        datas += d
+        datas += [x for x in d if _keep_data_item(x)]
         binaries += b
         hiddenimports += h
     except Exception as exc:  # pragma: no cover - best effort per platform
@@ -83,6 +105,9 @@ a = Analysis(
     noarchive=False,
     cipher=block_cipher,
 )
+
+# Second pass: strip any test paths that Analysis still pulled in.
+a.datas = [x for x in a.datas if _keep_data_item(x)]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

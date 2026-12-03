@@ -68,14 +68,34 @@ def read_version() -> str:
     return config.MODEL_PACK_VERSION
 
 
-def default_urls(version: str) -> tuple[str, str]:
+def pinned_sha256_path() -> Path:
+    """In-repo expected digest (written by scripts/pack_model.py)."""
+    return _repo_root() / "model_pack" / "SHA256"
+
+
+def read_pinned_sha256() -> str | None:
+    env = os.environ.get("TRUSTABLE_MODEL_PACK_SHA256", "").strip()
+    if env:
+        return env.split()[0]
+    path = pinned_sha256_path()
+    if path.is_file():
+        return path.read_text(encoding="utf-8").strip().split()[0]
+    return None
+
+
+def default_tarball_url(version: str) -> str:
     override = os.environ.get("TRUSTABLE_MODEL_PACK_URL", "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPO)
-    base = f"https://github.com/{repo}/releases/download/model-v{version}"
     name = f"trustable-model-v{version}.tar.gz"
     if override:
-        return override, override + ".sha256"
-    return f"{base}/{name}", f"{base}/{name}.sha256"
+        # Only allow overrides under this repo's GitHub Releases.
+        allowed_prefix = f"https://github.com/{repo}/releases/"
+        if not override.startswith(allowed_prefix):
+            raise SystemExit(
+                f"TRUSTABLE_MODEL_PACK_URL must start with {allowed_prefix}"
+            )
+        return override
+    return f"https://github.com/{repo}/releases/download/model-v{version}/{name}"
 
 
 def sha256_file(path: Path) -> str:
@@ -99,18 +119,11 @@ def _download(url: str, dest: Path) -> None:
         ) from exc
 
 
-def _parse_sha256_file(text: str) -> str:
-    line = text.strip().splitlines()[0].strip()
-    return line.split()[0]
-
-
 def _extract(tar_path: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(tar_path, "r:gz") as tar:
-        kwargs = {}
-        if sys.version_info >= (3, 12):
-            kwargs["filter"] = "data"
-        tar.extractall(dest, **kwargs)
+        # Project requires Python 3.13; filter='data' blocks tar-slip.
+        tar.extractall(dest, filter="data")
     print(f"Extracted into {dest}", flush=True)
 
 
@@ -119,13 +132,20 @@ def fetch(
     version: str | None = None,
     force: bool = False,
 ) -> Path:
-    """Download, verify SHA256, and extract a model pack into ``dest``."""
+    """Download, verify pinned SHA256, and extract a model pack into ``dest``."""
     version = version or read_version()
     if model_files_ok(dest) and not force:
         print(f"Model already present under {dest} — skipping download.", flush=True)
         return dest
 
-    tar_url, sha_url = default_urls(version)
+    expected = read_pinned_sha256()
+    if not expected:
+        raise SystemExit(
+            "No pinned SHA256 found. Add model_pack/SHA256 (via pack_model.py) "
+            "or set TRUSTABLE_MODEL_PACK_SHA256."
+        )
+
+    tar_url = default_tarball_url(version)
     cache_dir = Path(
         os.environ.get(
             "TRUSTABLE_MODEL_CACHE",
@@ -137,12 +157,6 @@ def fetch(
 
     if not tar_path.is_file() or force:
         _download(tar_url, tar_path)
-
-    expected = os.environ.get("TRUSTABLE_MODEL_PACK_SHA256", "").strip()
-    if not expected:
-        sha_path = Path(str(tar_path) + ".sha256")
-        _download(sha_url, sha_path)
-        expected = _parse_sha256_file(sha_path.read_text(encoding="utf-8"))
 
     actual = sha256_file(tar_path)
     if actual.lower() != expected.lower():
@@ -171,8 +185,12 @@ def _apply_model_root(dest: Path) -> None:
     config.MODEL_DIR = config.CHECKPOINT_DIR / "best"
 
 
-def ensure_model(download: bool = True) -> None:
-    """Make sure weights are loadable; download a pinned pack if needed."""
+def ensure_model(download: bool = False) -> None:
+    """Make sure weights are loadable.
+
+    Runtime default is local-only (``download=False``). CI / ``fetch_model_pack``
+    is the supported network path for obtaining packs.
+    """
     if model_files_ok():
         return
 

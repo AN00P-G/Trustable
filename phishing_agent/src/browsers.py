@@ -216,12 +216,33 @@ def profile_dir(browser_id: str) -> Path:
     return path
 
 
+def validate_launch_url(url: str | None) -> tuple[bool, str]:
+    """Allow only http(s) launch URLs; reject flags and dangerous schemes."""
+    if url is None or url == "":
+        return True, ""
+    u = str(url).strip()
+    if not u:
+        return True, ""
+    if u.startswith("-"):
+        return False, "url must not look like a CLI flag"
+    lower = u.lower()
+    if lower.startswith(("file:", "javascript:", "data:", "vbscript:", "about:")):
+        return False, "url scheme not allowed"
+    if not (lower.startswith("http://") or lower.startswith("https://")):
+        return False, "url must be http or https"
+    return True, ""
+
+
 def launch_browser(browser_id: str, url: str | None = None) -> dict[str, Any]:
     """Launch a browser with the Trustable extension preloaded."""
     browsers = {b["id"]: b for b in discover_browsers()}
     browser = browsers.get(browser_id)
     if not browser:
         return {"ok": False, "error": f"browser not found: {browser_id}"}
+
+    ok, err = validate_launch_url(url)
+    if not ok:
+        return {"ok": False, "error": err}
 
     ext = extension_dir()
     if not (ext / "manifest.json").exists():

@@ -111,7 +111,16 @@ def load(model_dir: Path = config.MODEL_DIR, device: str | None = None):
         mlp_hidden=meta.get("mlp_hidden", config.MLP_HIDDEN),
         dropout=meta.get("dropout", config.DROPOUT),
     )
-    state = torch.load(model_dir / "model.pt", map_location=device)
+    # weights_only=True avoids arbitrary pickle execution from a compromised pack.
+    try:
+        state = torch.load(
+            model_dir / "model.pt",
+            map_location=device,
+            weights_only=True,
+        )
+    except TypeError:
+        # Older torch without weights_only — still restrict to local MODEL_DIR.
+        state = torch.load(model_dir / "model.pt", map_location=device)
     model.load_state_dict(state)
     model.to(device)
     model.eval()
