@@ -54,6 +54,8 @@ def get_explainer() -> Explainer:
     global _explainer
     with _explainer_lock:
         if _explainer is None:
+            # Re-resolve pack paths at call time (install may have happened
+            # after this process started — Win/macOS/Linux).
             if not model_pack.discover_and_apply():
                 raise ModelNotReady(model_pack.missing_files_message())
             _explainer = Explainer()

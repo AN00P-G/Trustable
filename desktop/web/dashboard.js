@@ -376,22 +376,25 @@
       const cfg = cfgResp.ok ? await cfgResp.json() : {};
       const overrides = ovResp.ok ? (await ovResp.json()).items || [] : [];
       const settings = setResp.ok ? await setResp.json() : {};
-      modelNameEl.textContent = cfg.model_name || "model";
-      renderSettings(cfg, overrides, settings);
+      // Do not overwrite the pack pill with architecture name (distilbert-…).
+      // refreshModelStatus() owns the top-bar model label.
+      renderSettings(cfg, overrides, settings, lastModelStatus);
     } catch {
-      modelNameEl.textContent = "offline";
+      if (!modelReady) modelNameEl.textContent = "offline";
       settingsBody.innerHTML = `<div class="message">Could not load settings.</div>`;
     }
   }
 
-  function renderSettings(cfg, overrides, settings) {
+  function renderSettings(cfg, overrides, settings, modelStatus) {
     const depth = settings.explain_depth || "balanced";
+    const st = modelStatus || lastModelStatus || {};
     const rows = [
-      ["Model", cfg.model_name],
+      ["Architecture", cfg.model_name],
+      ["Pack version", st.version ? `v${st.version}` : "—"],
+      ["Pack ready", st.ready ? "yes" : "no"],
+      ["Install dir", st.install_dir || "—"],
       ["Explain methods", (cfg.explain_methods || []).join(", ") || "none"],
       ["Cache TTL (s)", cfg.cache_ttl_seconds],
-      ["LIME text samples", cfg.lime_text_samples],
-      ["LIME tabular samples", cfg.lime_tabular_samples],
     ];
 
     const depthHtml = `
@@ -421,6 +424,10 @@
        <div class="settings-actions">
          <button class="ghost-btn" id="btn-clear-cache" type="button">Clear result cache</button>
          <button class="ghost-btn" id="btn-clear-overrides" type="button">Clear all trusted sites</button>
+       </div>` +
+      `<div class="settings-section-title">Model pack</div>
+       <div class="settings-actions">
+         <button class="ghost-btn" id="btn-replace-model" type="button">Replace model pack…</button>
        </div>` +
       `<div class="settings-section-title">Model config</div>` +
       rows
@@ -458,6 +465,11 @@
     if (e.target.id === "btn-clear-overrides") {
       await apiFetch("/overrides", { method: "DELETE" });
       loadSettingsPanel();
+      return;
+    }
+    if (e.target.id === "btn-replace-model") {
+      settingsDrawer.classList.remove("open");
+      openModelGate({ replace: true });
     }
   });
 
@@ -489,16 +501,20 @@
 
   // ---------------------------------------------------------- model install
   const modelGate = document.getElementById("model-gate");
+  const modelGateTitle = document.getElementById("model-gate-title");
   const modelGateSub = document.getElementById("model-gate-sub");
   const modelGateLink = document.getElementById("model-gate-link");
   const modelGatePackName = document.getElementById("model-gate-pack-name");
   const modelGateInput = document.getElementById("model-gate-input");
   const modelGateFileLabel = document.getElementById("model-gate-file-label");
   const modelGateInstall = document.getElementById("model-gate-install");
+  const modelGateCancel = document.getElementById("model-gate-cancel");
   const modelGateStatus = document.getElementById("model-gate-status");
   const pillModel = document.getElementById("pill-model");
   let selectedPackFile = null;
   let modelReady = false;
+  let lastModelStatus = null;
+  let modelGateReplace = false;
 
   function setModelGateStatus(text, cls) {
     modelGateStatus.textContent = text || "";
@@ -506,43 +522,85 @@
     if (cls) modelGateStatus.classList.add(cls);
   }
 
-  function showModelGate(status) {
+  function showModelGate(status, opts = {}) {
+    const replace = !!opts.replace;
+    modelGateReplace = replace;
     modelGate.hidden = false;
+    if (modelGateTitle) {
+      modelGateTitle.textContent = replace ? "Replace model pack" : "Install model pack";
+    }
+    if (modelGateCancel) modelGateCancel.hidden = !replace;
     if (status.pack_name) modelGatePackName.textContent = status.pack_name;
     if (status.release_url) {
       modelGateLink.href = status.release_url;
       modelGateLink.textContent = `model-v${status.version || ""} release`;
     }
-    if (status.expected_sha256) {
+    const sha = status.expected_sha256
+      ? `SHA256 <code>${escapeHtml(String(status.expected_sha256).slice(0, 12))}…</code>`
+      : "the pinned SHA256";
+    if (replace) {
+      modelGateSub.innerHTML =
+        `Choose a new official <code>.tar.gz</code> for pack ` +
+        `<code>v${escapeHtml(String(status.version || ""))}</code>. ` +
+        `The app verifies ${sha} and overwrites the install on this device.`;
+    } else if (status.expected_sha256) {
       modelGateSub.innerHTML =
         `Trustable looks for pack <code>v${escapeHtml(String(status.version || ""))}</code> ` +
         `on this device. Choose the official <code>.tar.gz</code> — the app checks ` +
-        `SHA256 <code>${escapeHtml(String(status.expected_sha256).slice(0, 12))}…</code> ` +
-        `and extracts it for you.`;
+        `${sha} and extracts it for you.`;
     }
-    pillModel.classList.add("missing");
-    if (modelNameEl) modelNameEl.textContent = "model missing";
+    if (!replace) {
+      pillModel.classList.add("missing");
+      if (modelNameEl) modelNameEl.textContent = "model missing";
+    }
+    selectedPackFile = null;
+    if (modelGateInput) modelGateInput.value = "";
+    modelGateFileLabel.textContent = "Choose model pack…";
+    modelGateInstall.disabled = true;
+    setModelGateStatus("");
   }
 
   function hideModelGate() {
     modelGate.hidden = true;
+    modelGateReplace = false;
+    if (modelGateCancel) modelGateCancel.hidden = true;
     pillModel.classList.remove("missing");
+  }
+
+  async function openModelGate(opts = {}) {
+    let status = lastModelStatus;
+    try {
+      const resp = await fetch("/model/status", { cache: "no-store" });
+      if (resp.ok) status = await resp.json();
+    } catch {
+      /* use cached status */
+    }
+    status = status || {
+      version: "?",
+      pack_name: "trustable-model-….tar.gz",
+      expected_sha256: "",
+      release_url: "#",
+    };
+    lastModelStatus = status;
+    showModelGate(status, opts);
   }
 
   async function refreshModelStatus() {
     const resp = await fetch("/model/status", { cache: "no-store" });
     if (!resp.ok) throw new Error("model status " + resp.status);
     const status = await resp.json();
+    lastModelStatus = status;
     modelReady = !!status.ready;
-    if (modelReady) {
+    // Don't auto-hide while user is explicitly replacing a pack.
+    if (modelReady && !modelGateReplace) {
       hideModelGate();
       if (modelNameEl) {
         modelNameEl.textContent = status.version
           ? `model v${status.version}`
           : "model ready";
       }
-    } else {
-      showModelGate(status);
+    } else if (!modelReady) {
+      showModelGate(status, { replace: false });
     }
     return status;
   }
@@ -556,18 +614,32 @@
     setModelGateStatus("");
   });
 
+  if (modelGateCancel) {
+    modelGateCancel.addEventListener("click", () => {
+      hideModelGate();
+      if (modelReady && modelNameEl && lastModelStatus?.version) {
+        modelNameEl.textContent = `model v${lastModelStatus.version}`;
+      }
+    });
+  }
+
   modelGateInstall.addEventListener("click", async () => {
     if (!selectedPackFile) return;
     modelGateInstall.disabled = true;
+    if (modelGateCancel) modelGateCancel.disabled = true;
     setModelGateStatus("Verifying SHA256 and extracting… this can take a minute.");
     try {
       const form = new FormData();
       form.append("pack", selectedPackFile, selectedPackFile.name);
+      // Always force so Settings → Replace overwrites a broken/partial install
+      // (harmless on first install too). Works the same on Win/macOS/Linux.
+      form.append("force", "1");
       const resp = await apiFetch("/model/install", { method: "POST", body: form });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         throw new Error(data.error || `install failed (${resp.status})`);
       }
+      modelGateReplace = false;
       setModelGateStatus("Installed. Loading model into memory…", "ok");
       // Poll until ready (warm-up thread).
       for (let i = 0; i < 120; i++) {
@@ -575,6 +647,7 @@
         const st = await refreshModelStatus();
         if (st.ready) {
           setModelGateStatus("Model ready.", "ok");
+          hideModelGate();
           return;
         }
       }
@@ -583,6 +656,8 @@
     } catch (err) {
       setModelGateStatus(String(err.message || err), "err");
       modelGateInstall.disabled = !selectedPackFile;
+    } finally {
+      if (modelGateCancel) modelGateCancel.disabled = false;
     }
   });
 
@@ -595,7 +670,13 @@
       setPill(pillServer, "bad", "Server error");
       console.warn("model status", err);
     }
-    loadSettingsPanel();
+    await loadSettingsPanel();
+    // Re-apply pack pill after settings (settings must not clobber it).
+    try {
+      await refreshModelStatus();
+    } catch {
+      /* ignore */
+    }
     loadBrowsers();
     connectSSE();
     setTimeout(() => {

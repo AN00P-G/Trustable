@@ -52,7 +52,7 @@
     <div class="model-gate" id="model-gate" hidden>
       <div class="model-gate-card">
         <img class="model-gate-logo" src="/web/icon.png" alt="" />
-        <h2 class="model-gate-title">Install model pack</h2>
+        <h2 class="model-gate-title" id="model-gate-title">Install model pack</h2>
         <p class="model-gate-sub" id="model-gate-sub">
           Trustable looks for a verified model pack on this device. If none is
           found, choose the official <code>.tar.gz</code> — the app checks the
@@ -72,6 +72,9 @@
         </label>
         <button class="model-gate-btn" id="model-gate-install" type="button" disabled>
           Verify &amp; install
+        </button>
+        <button class="ghost-btn model-gate-cancel" id="model-gate-cancel" type="button" hidden>
+          Cancel
         </button>
         <p class="model-gate-status" id="model-gate-status" role="status"></p>
       </div>

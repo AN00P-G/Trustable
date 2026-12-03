@@ -33,17 +33,31 @@ import config
 DEFAULT_REPO = "AN00P-G/Trustable"
 
 
+def _checkpoint_complete(model_dir: Path, scaler: Path, background: Path) -> bool:
+    """Require the files inference actually needs (including meta.json)."""
+    return (
+        (model_dir / "model.pt").is_file()
+        and (model_dir / "meta.json").is_file()
+        and (
+            (model_dir / "tokenizer.json").is_file()
+            or (model_dir / "tokenizer_config.json").is_file()
+        )
+        and scaler.is_file()
+        and background.is_file()
+    )
+
+
 def model_files_ok(root: Path | None = None) -> bool:
     if root is None:
-        return (
-            (config.MODEL_DIR / "model.pt").is_file()
-            and config.SCALER_PATH.is_file()
-            and config.BACKGROUND_PATH.is_file()
+        return _checkpoint_complete(
+            Path(config.MODEL_DIR),
+            Path(config.SCALER_PATH),
+            Path(config.BACKGROUND_PATH),
         )
-    return (
-        (root / "checkpoints" / "best" / "model.pt").is_file()
-        and (root / "cache" / "scaler.joblib").is_file()
-        and (root / "cache" / "feature_background.npy").is_file()
+    return _checkpoint_complete(
+        root / "checkpoints" / "best",
+        root / "cache" / "scaler.joblib",
+        root / "cache" / "feature_background.npy",
     )
 
 
@@ -75,12 +89,16 @@ def release_page_url(version: str | None = None) -> str:
 
 
 def discover_and_apply() -> bool:
-    """If a model is already on disk (bundle, env root, or prior install), point config at it."""
-    if model_files_ok():
-        return True
+    """If a model is already on disk, point config at it.
+
+    Prefer the OS app-data install dir over bundle paths so incomplete leftovers
+    under ``_internal/phishing_src`` cannot shadow a real pack (all platforms).
+    """
     dest = install_dest()
     if model_files_ok(dest):
         _apply_model_root(dest)
+        return True
+    if model_files_ok():
         return True
     return False
 

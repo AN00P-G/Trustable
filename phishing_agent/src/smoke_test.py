@@ -96,6 +96,17 @@ def test_model_forward() -> None:
         assert enc is not None
         enc2 = modelmod.build_encoder("distilbert-base-uncased", model_dir=None)
         assert enc2 is not None
+
+        # Default-arg trap: load()/from_pretrained must not freeze MODEL_DIR
+        # at import time (packaged Win/macOS/Linux install updates config later).
+        import inspect
+
+        assert inspect.signature(modelmod.load).parameters["model_dir"].default is None
+        assert (
+            inspect.signature(modelmod.Predictor.from_pretrained).parameters["model_dir"].default
+            is None
+        )
+        assert (out_dir / "meta.json").is_file()
     print("[ok] model save round-trip + offline encoder build")
 
 

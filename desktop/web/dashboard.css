@@ -381,6 +381,11 @@ body {
   cursor: not-allowed;
 }
 .model-gate-btn:not(:disabled):hover { background: #fafafa; }
+.model-gate-cancel {
+  width: 100%;
+  margin-top: 8px;
+  justify-content: center;
+}
 .model-gate-status {
   min-height: 1.4em;
   margin: 12px 0 0;

@@ -124,8 +124,9 @@ class HybridPhishModel(nn.Module):
 # --------------------------------------------------------------------------- #
 # Save / load
 # --------------------------------------------------------------------------- #
-def save(model: HybridPhishModel, tokenizer, out_dir: Path = config.MODEL_DIR) -> None:
-    out_dir = Path(out_dir)
+def save(model: HybridPhishModel, tokenizer, out_dir: Path | None = None) -> None:
+    # Resolve at call time — config.MODEL_DIR can change after pack install.
+    out_dir = Path(out_dir) if out_dir is not None else Path(config.MODEL_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.save(model.state_dict(), out_dir / "model.pt")
     tokenizer.save_pretrained(out_dir)
@@ -141,10 +142,13 @@ def save(model: HybridPhishModel, tokenizer, out_dir: Path = config.MODEL_DIR) -
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
-def load(model_dir: Path = config.MODEL_DIR, device: str | None = None):
+def load(model_dir: Path | None = None, device: str | None = None):
     from transformers import AutoTokenizer
 
-    model_dir = Path(model_dir)
+    # IMPORTANT: do not use ``config.MODEL_DIR`` as a default argument value.
+    # Defaults are bound at import time; after a dashboard pack install,
+    # config.MODEL_DIR is updated and must be read here (Win/macOS/Linux).
+    model_dir = Path(model_dir) if model_dir is not None else Path(config.MODEL_DIR)
     meta = json.loads((model_dir / "meta.json").read_text(encoding="utf-8"))
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -198,11 +202,13 @@ class Predictor:
 
     @classmethod
     def from_pretrained(
-        cls, model_dir: Path = config.MODEL_DIR, device: str | None = None
+        cls, model_dir: Path | None = None, device: str | None = None
     ) -> Predictor:
         import joblib
 
+        model_dir = Path(model_dir) if model_dir is not None else Path(config.MODEL_DIR)
         model, tokenizer, device = load(model_dir, device)
+        # SCALER_PATH is also updated by model_pack._apply_model_root — read live.
         scaler = joblib.load(config.SCALER_PATH)
         return cls(model, tokenizer, scaler, device)
 
