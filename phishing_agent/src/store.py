@@ -20,8 +20,9 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import urlparse
 
 
@@ -85,14 +86,28 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        """Open a connection and always close it.
+
+        ``with sqlite3.connect(...)`` only commits/rollbacks; it does *not*
+        close the handle. Leaving it open locks the DB file on Windows and
+        breaks temp-dir cleanup in CI.
+        """
         conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS overrides (
@@ -129,7 +144,7 @@ class Store:
         verdict = "phishing" if verdict == "phishing" else "safe"
         now = time.time()
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.execute(
                     """
                     INSERT INTO overrides (scope, key, verdict, note, created_at)
@@ -146,33 +161,33 @@ class Store:
                     "SELECT id, scope, key, verdict, note, created_at FROM overrides WHERE key=?",
                     (key,),
                 ).fetchone()
-        return dict(row)
+                return dict(row)
 
     def remove_override(self, override_id: int) -> bool:
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 cur = conn.execute("DELETE FROM overrides WHERE id=?", (override_id,))
                 return cur.rowcount > 0
 
     def clear_overrides(self) -> int:
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 cur = conn.execute("DELETE FROM overrides")
                 return cur.rowcount
 
     def list_overrides(self) -> list[dict[str, Any]]:
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 rows = conn.execute(
                     "SELECT id, scope, key, verdict, note, created_at FROM overrides ORDER BY created_at DESC"
                 ).fetchall()
-        return [dict(r) for r in rows]
+                return [dict(r) for r in rows]
 
     def lookup_override(self, url: str) -> dict[str, Any] | None:
         exact = normalize_url(url)
         origin = origin_of(url)
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 row = conn.execute(
                     "SELECT id, scope, key, verdict, note, created_at FROM overrides WHERE key=?",
                     (exact,),
@@ -182,14 +197,14 @@ class Store:
                         "SELECT id, scope, key, verdict, note, created_at FROM overrides WHERE key=?",
                         (origin,),
                     ).fetchone()
-        return dict(row) if row else None
+                return dict(row) if row else None
 
     # ------------------------------------------------------------------ cache
     def cache_get(self, url: str, html: str) -> dict[str, Any] | None:
         key = f"{normalize_url(url)}::{content_hash(html)}"
         now = time.time()
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM result_cache WHERE cache_key=?", (key,)
                 ).fetchone()
@@ -198,12 +213,12 @@ class Store:
                 if self.cache_ttl_seconds > 0 and (now - float(row["created_at"])) > self.cache_ttl_seconds:
                     conn.execute("DELETE FROM result_cache WHERE cache_key=?", (key,))
                     return None
-        return {
-            "prediction": row["prediction"],
-            "trust_score": float(row["trust_score"]),
-            "reasons": json.loads(row["reasons_json"]),
-            "content_hash": row["content_hash"],
-        }
+                return {
+                    "prediction": row["prediction"],
+                    "trust_score": float(row["trust_score"]),
+                    "reasons": json.loads(row["reasons_json"]),
+                    "content_hash": row["content_hash"],
+                }
 
     def cache_put(
         self,
@@ -217,7 +232,7 @@ class Store:
         key = f"{normalize_url(url)}::{ch}"
         now = time.time()
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.execute(
                     """
                     INSERT INTO result_cache
@@ -242,7 +257,7 @@ class Store:
 
     def cache_clear(self) -> int:
         with self._lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 cur = conn.execute("DELETE FROM result_cache")
                 return cur.rowcount
 
