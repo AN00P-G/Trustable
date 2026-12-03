@@ -57,6 +57,21 @@ _WEIGHT_MARKERS = (
     f"{os.sep}cache{os.sep}feature_background.npy",
 )
 
+# CUDA / NVIDIA runtime — must never ship in the CPU desktop bundle.
+_NVIDIA_MARKERS = (
+    f"{os.sep}nvidia{os.sep}",
+    f"{os.sep}cuda{os.sep}",
+    "nvidia-",
+    "libcudart",
+    "libcublas",
+    "libcudnn",
+    "libcusparse",
+    "libcusolver",
+    "libnccl",
+    "libnvJitLink",
+    "libnvrtc",
+)
+
 
 def _keep_data_item(item) -> bool:
     # collect_all / Tree yield (src, dest) tuples
@@ -67,6 +82,8 @@ def _keep_data_item(item) -> bool:
     if any(tok in lower for tok in _SKIP_SUBSTR):
         return False
     if any(tok.lower() in lower for tok in _WEIGHT_MARKERS):
+        return False
+    if any(tok.lower() in lower for tok in _NVIDIA_MARKERS):
         return False
     return True
 
@@ -114,13 +131,23 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=["matplotlib", "datasets", "accelerate"],
+    excludes=[
+        "matplotlib",
+        "datasets",
+        "accelerate",
+        "nvidia",
+        "cupy",
+        "torch.cuda",
+        "torch.backends.cuda",
+        "torch.backends.cudnn",
+    ],
     noarchive=False,
     cipher=block_cipher,
 )
 
-# Second pass: strip any test paths that Analysis still pulled in.
+# Second pass: strip tests / weights / NVIDIA paths Analysis still pulled in.
 a.datas = [x for x in a.datas if _keep_data_item(x)]
+a.binaries = [x for x in a.binaries if _keep_data_item(x)]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

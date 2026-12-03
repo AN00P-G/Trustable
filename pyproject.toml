@@ -29,3 +29,14 @@ desktop = [
     "pywebview>=5.0",
     "pyinstaller>=6.6",
 ]
+
+# CPU-only torch on all platforms — avoids multi-GiB NVIDIA CUDA wheels on
+# Linux (which blew packaged Linux builds past GitHub's 2 GiB asset limit).
+# See: https://docs.astral.sh/uv/guides/integration/pytorch/
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

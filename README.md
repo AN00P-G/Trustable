@@ -256,6 +256,9 @@ uv run pyinstaller desktop/trustable.spec
 | macOS | `dist/Trustable.app` | `trustable-macos.zip` |
 | Linux | `dist/Trustable/Trustable` | `trustable-linux.tar.gz` |
 
+Packaged builds use **CPU-only PyTorch** (see `[tool.uv.sources]` in
+`pyproject.toml`) so Linux does not pull multi‑GiB NVIDIA CUDA wheels.
+
 **Sharing builds:** download the three artifacts from the Actions run, upload to
 [Gofile](https://gofile.io) / Drive, then paste the links into the Release notes
 (placeholders are already in the generated body).

@@ -52,6 +52,36 @@ jobs:
       - name: Install project + desktop extra
         run: uv sync --locked --extra desktop
 
+      - name: Confirm CPU-only torch (no CUDA wheels)
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          import importlib.util
+          import torch
+
+          print("torch", torch.__version__, "cuda_available=", torch.cuda.is_available())
+          ver = torch.__version__.lower()
+          local = ver.split("+", 1)[1] if "+" in ver else ""
+          # Linux/Windows CPU wheels use +cpu; CUDA builds use +cu118 / +cu124 / …
+          if local.startswith("cu") and not local.startswith("cpu"):
+              raise SystemExit(f"expected CPU torch, got {torch.__version__}")
+          if torch.cuda.is_available():
+              raise SystemExit("torch.cuda unexpectedly available in packaging env")
+          if importlib.util.find_spec("nvidia") is not None:
+              raise SystemExit("nvidia package present — CPU torch pin failed")
+          print("OK: CPU torch, no nvidia package")
+          PY
+
+      - name: Strip torch debug symbols (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Torch .so files on Linux often ship with huge debug sections.
+          SITE="$(uv run python -c 'import site; print(site.getsitepackages()[0])')"
+          echo "Stripping under $SITE/torch"
+          find "$SITE/torch" -name '*.so*' -exec strip --strip-debug {} + 2>/dev/null || true
+          du -sh "$SITE/torch" || true
+
       - name: Confirm pinned model-pack metadata (no weights embedded)
         shell: bash
         run: |
