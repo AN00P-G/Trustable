@@ -1,13 +1,11 @@
 name: Package desktop (Windows / macOS / Linux)
 
-# Builds three OS app archives WITHOUT embedding model weights.
-# App archives are usually >2 GiB (PyTorch), so they are NOT uploaded as
-# GitHub Release assets (that hits "size must be less than 2147483648").
+# Builds three OS app archives WITHOUT embedding model weights (CPU-only
+# PyTorch — keeps each archive under GitHub's 2 GiB Release asset limit).
 #
 # Distribution:
 #   1. Actions artifacts on this workflow run (always)
-#   2. On v* tags: create/update a GitHub Release with notes + SHA256SUMS.txt
-#      only — paste Gofile/Drive links into the Release body for public sharing
+#   2. On v* tags: GitHub Release with the three OS archives + SHA256SUMS.txt
 #   3. Model weights stay on the separate model-v* Release (dashboard install)
 #
 on:
@@ -128,25 +126,30 @@ jobs:
           ls -lh "${{ matrix.archive }}"
           sha256sum "${{ matrix.archive }}" | tee "${{ matrix.archive }}.sha256"
 
+      - name: Guard GitHub Release size limit
+        shell: bash
+        run: |
+          # GitHub Release assets must be < 2147483648 bytes (2 GiB).
+          MAX=2147483648
+          SIZE=$(wc -c < "${{ matrix.archive }}" | tr -d ' ')
+          echo "${{ matrix.archive }} = ${SIZE} bytes"
+          if [ "$SIZE" -ge "$MAX" ]; then
+            echo "ERROR: archive is >= 2 GiB; cannot attach to a GitHub Release." >&2
+            exit 1
+          fi
+
       - name: Upload app archive artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.archive }}
+          path: |
+            ${{ matrix.archive }}
+            ${{ matrix.archive }}.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
 
-      - name: Upload checksum artifact (small — for Release notes)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ matrix.artifact }}-sha256
-          path: ${{ matrix.archive }}.sha256
-          if-no-files-found: error
-          retention-days: 30
-
   release:
-    # Notes + SHA256 only — never attach the multi-GiB app archives.
     if: startsWith(github.ref, 'refs/tags/')
     needs: package
     runs-on: ubuntu-latest
@@ -156,10 +159,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Download checksum artifacts only
+      - name: Download all build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: "*-sha256"
           path: artifacts
           merge-multiple: true
 
@@ -167,51 +169,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ls -lh artifacts/ || true
+          ls -lh artifacts/
           MODEL_VER="$(tr -d '[:space:]' < model_pack/VERSION)"
+          for f in \
+            artifacts/trustable-windows.zip \
+            artifacts/trustable-macos.zip \
+            artifacts/trustable-linux.tar.gz
+          do
+            test -f "$f"
+          done
           : > SHA256SUMS.txt
           if compgen -G "artifacts/*.sha256" > /dev/null; then
-            # Lines look like: "<hash>  trustable-….zip"
             sed 's|artifacts/||g' artifacts/*.sha256 | sort > SHA256SUMS.txt
+          else
+            ( cd artifacts && sha256sum trustable-windows.zip trustable-macos.zip trustable-linux.tar.gz ) > SHA256SUMS.txt
           fi
           {
             echo "# Trustable ${GITHUB_REF_NAME}"
             echo
             echo "## Desktop builds"
             echo
-            echo "The Windows / macOS / Linux app archives are typically **larger than GitHub's 2 GiB Release asset limit**, so they are **not** attached to this Release."
+            echo "Download your OS archive from the assets below (CPU-only PyTorch; model weights are separate):"
             echo
-            echo "### 1) Download from this workflow run (Actions artifacts)"
-            echo
-            echo "Open the [Package desktop](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/package.yml) run for tag \`${GITHUB_REF_NAME}\` and download:"
-            echo
-            echo "- \`trustable-windows\` → \`trustable-windows.zip\`"
-            echo "- \`trustable-macos\` → \`trustable-macos.zip\`"
-            echo "- \`trustable-linux\` → \`trustable-linux.tar.gz\`"
-            echo
-            echo "Or with the GitHub CLI:"
-            echo
-            echo '```bash'
-            echo "gh run list --workflow=package.yml --branch ${GITHUB_REF_NAME} --limit 1"
-            echo "gh run download <RUN_ID> -n trustable-windows -n trustable-macos -n trustable-linux"
-            echo '```'
-            echo
-            echo "### 2) Public share (Gofile / Drive) — paste links after upload"
-            echo
-            echo "After downloading the artifacts, upload each archive to [Gofile](https://gofile.io) (or Drive) and replace:"
-            echo
-            echo "- Windows: _paste Gofile/Drive link_"
-            echo "- macOS: _paste Gofile/Drive link_"
-            echo "- Linux: _paste Gofile/Drive link_"
+            echo "- Windows: \`trustable-windows.zip\`"
+            echo "- macOS: \`trustable-macos.zip\`"
+            echo "- Linux: \`trustable-linux.tar.gz\`"
             echo
             echo "### SHA256"
             echo
             echo '```'
-            if [ -s SHA256SUMS.txt ]; then
-              cat SHA256SUMS.txt
-            else
-              echo "(checksums unavailable — re-run package workflow)"
-            fi
+            cat SHA256SUMS.txt
             echo '```'
             echo
             echo "Also attached: \`SHA256SUMS.txt\`. Verify with \`sha256sum -c SHA256SUMS.txt\`."
@@ -222,17 +209,16 @@ jobs:
             echo "2. Run Trustable. If no pack is detected, choose that \`.tar.gz\` in the dashboard — the app verifies SHA256 and extracts it (do not unpack manually)."
             echo
           } > RELEASE_BODY.md
-          if [ ! -s SHA256SUMS.txt ]; then
-            echo "# checksums unavailable" > SHA256SUMS.txt
-          fi
-          echo "Wrote RELEASE_BODY.md ($(wc -l < RELEASE_BODY.md) lines)"
           cat RELEASE_BODY.md
 
-      - name: Publish GitHub Release (notes + SHA256SUMS only)
+      - name: Publish GitHub Release
         # v3.0.5 — newer Node avoids some url.parse deprecation noise vs v2
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           body_path: RELEASE_BODY.md
-          files: SHA256SUMS.txt
+          files: |
+            artifacts/trustable-windows.zip
+            artifacts/trustable-macos.zip
+            artifacts/trustable-linux.tar.gz
+            SHA256SUMS.txt
           fail_on_unmatched_files: true
-

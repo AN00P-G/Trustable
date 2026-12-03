@@ -238,10 +238,9 @@ Tag convention: `model-v{VERSION}` (separate from app tags like `v0.1.0`).
 **workflow_dispatch** or app tag `v*`:
 
 1. Confirms committed `model_pack/VERSION` + `SHA256` (for in-app verify)  
-2. Builds PyInstaller bundles **without** embedding checkpoints  
-3. Archives one zip/tarball per OS and uploads them as **Actions artifacts**  
-4. On `v*` tags, creates a GitHub Release with **notes + `SHA256SUMS.txt` only**  
-   (app archives exceed GitHub’s 2 GiB asset limit — they are not attached)
+2. Builds PyInstaller bundles **without** embedding checkpoints (CPU-only torch)  
+3. Archives one zip/tarball per OS (Actions artifacts + size guard &lt; 2 GiB)  
+4. On `v*` tags, attaches the three archives + `SHA256SUMS.txt` to the GitHub Release  
 
 Local build:
 
@@ -250,27 +249,18 @@ uv sync --extra desktop
 uv run pyinstaller desktop/trustable.spec
 ```
 
-| OS | Local build | CI artifact |
-|----|-------------|-------------|
+| OS | Local build | Release asset |
+|----|-------------|----------------|
 | Windows | `dist/Trustable/Trustable.exe` | `trustable-windows.zip` |
 | macOS | `dist/Trustable.app` | `trustable-macos.zip` |
 | Linux | `dist/Trustable/Trustable` | `trustable-linux.tar.gz` |
 
 Packaged builds use **CPU-only PyTorch** (see `[tool.uv.sources]` in
-`pyproject.toml`) so Linux does not pull multi‑GiB NVIDIA CUDA wheels.
-
-**Sharing builds:** download the three artifacts from the Actions run, upload to
-[Gofile](https://gofile.io) / Drive, then paste the links into the Release notes
-(placeholders are already in the generated body).
-
-```bash
-gh run list --workflow=package.yml --limit 5
-gh run download <RUN_ID> -n trustable-windows -n trustable-macos -n trustable-linux
-```
+`pyproject.toml`) so Linux stays under GitHub’s 2 GiB Release limit.
 
 ### 4. End-user install (two downloads)
 
-1. Get the OS app archive (Actions artifact or Gofile/Drive link from the `v*` Release) and unpack/run it.  
+1. Download the OS app archive from the `v*` Release and unpack/run it.  
 2. Download `trustable-model-v{VERSION}.tar.gz` from the matching `model-v*` Release.  
 3. Open Trustable — it **auto-detects** an already-installed pack. If none is found, choose the `.tar.gz` in the dashboard.  
 4. The app **verifies SHA256** against the pinned digest and **extracts** into the OS app-data directory. You never extract the pack yourself.
