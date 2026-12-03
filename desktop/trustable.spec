@@ -131,15 +131,15 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
+    # Do NOT exclude torch.cuda / torch.backends.cuda — CPU wheels still import
+    # those modules at startup; omitting them breaks: No module named 'torch.cuda'.
+    # NVIDIA *libs* are filtered via _NVIDIA_MARKERS / CPU torch index instead.
     excludes=[
         "matplotlib",
         "datasets",
         "accelerate",
         "nvidia",
         "cupy",
-        "torch.cuda",
-        "torch.backends.cuda",
-        "torch.backends.cudnn",
     ],
     noarchive=False,
     cipher=block_cipher,
