@@ -1,11 +1,16 @@
-"""Versioned model packs: presence checks, download+SHA256 verify, ensure-on-start.
+"""Versioned model packs: detect, verify, install (local archive or CI fetch).
 
 Release convention
     GitHub Release tag ``model-v{VERSION}`` with assets:
       trustable-model-v{VERSION}.tar.gz
       trustable-model-v{VERSION}.tar.gz.sha256
 
-Archive layout (relative to phishing_agent/src or TRUSTABLE_MODEL_ROOT)::
+Runtime (desktop)
+    Auto-detect under the source tree / ``TRUSTABLE_MODEL_ROOT`` / OS app-data
+    install dir. If missing, the dashboard accepts the ``.tar.gz``; this module
+    verifies the pinned SHA256 and extracts (user never unpacks manually).
+
+Archive layout (relative to phishing_agent/src or install dest)::
 
     checkpoints/best/...
     cache/scaler.joblib
@@ -48,10 +53,90 @@ def missing_files_message() -> str:
         f"  expected model:  {config.MODEL_DIR / 'model.pt'}\n"
         f"  expected scaler: {config.SCALER_PATH}\n"
         "Fix options:\n"
-        "  1. Train locally:  cd phishing_agent/src && uv run data.py && uv run train.py\n"
-        "  2. Fetch pack:     uv run python scripts/fetch_model_pack.py\n"
-        "  3. Set TRUSTABLE_MODEL_ROOT to an extracted model pack directory.\n"
+        "  1. In the Trustable dashboard: choose the model-pack .tar.gz "
+        "(app verifies + extracts automatically).\n"
+        "  2. Train locally:  cd phishing_agent/src && uv run data.py && uv run train.py\n"
+        "  3. CI/dev fetch:     uv run python scripts/fetch_model_pack.py\n"
     )
+
+
+def install_dest(version: str | None = None) -> Path:
+    """User-data directory where installed packs are extracted."""
+    from store import data_dir
+
+    ver = version or read_version()
+    return data_dir() / "model_pack" / f"v{ver}"
+
+
+def release_page_url(version: str | None = None) -> str:
+    ver = version or read_version()
+    repo = os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPO)
+    return f"https://github.com/{repo}/releases/tag/model-v{ver}"
+
+
+def discover_and_apply() -> bool:
+    """If a model is already on disk (bundle, env root, or prior install), point config at it."""
+    if model_files_ok():
+        return True
+    dest = install_dest()
+    if model_files_ok(dest):
+        _apply_model_root(dest)
+        return True
+    return False
+
+
+def status() -> dict:
+    ready = discover_and_apply()
+    return {
+        "ready": ready,
+        "version": read_version(),
+        "expected_sha256": read_pinned_sha256(),
+        "install_dir": str(install_dest()),
+        "model_dir": str(config.MODEL_DIR),
+        "release_url": release_page_url(),
+        "pack_name": f"trustable-model-v{read_version()}.tar.gz",
+    }
+
+
+def install_from_archive(archive: Path, *, force: bool = False) -> Path:
+    """Verify a local .tar.gz against the pinned SHA256 and extract it.
+
+    The user never needs to extract manually — this is the supported install path.
+    """
+    archive = Path(archive)
+    if not archive.is_file():
+        raise ValueError(f"archive not found: {archive}")
+
+    expected = read_pinned_sha256()
+    if not expected:
+        raise ValueError(
+            "No pinned SHA256 in the app (model_pack/SHA256). Cannot verify pack."
+        )
+
+    actual = sha256_file(archive)
+    if actual.lower() != expected.lower():
+        raise ValueError(
+            f"SHA256 mismatch for {archive.name}\n"
+            f"  expected: {expected}\n"
+            f"  actual:   {actual}\n"
+            f"Download the official pack from {release_page_url()}"
+        )
+
+    dest = install_dest()
+    if dest.exists() and force:
+        import shutil
+
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    _extract(archive, dest)
+    if not model_files_ok(dest):
+        raise ValueError(f"Extracted pack is incomplete under {dest}")
+    marker = dest / "MODEL_PACK_VERSION"
+    if not marker.exists():
+        marker.write_text(read_version() + "\n", encoding="utf-8")
+    _apply_model_root(dest)
+    print(f"Model pack installed at {dest}", flush=True)
+    return dest
 
 
 def _repo_root() -> Path:
@@ -188,22 +273,16 @@ def _apply_model_root(dest: Path) -> None:
 def ensure_model(download: bool = False) -> None:
     """Make sure weights are loadable.
 
-    Runtime default is local-only (``download=False``). CI / ``fetch_model_pack``
-    is the supported network path for obtaining packs.
+    Runtime default is local-only (``download=False``). Prefer
+    ``install_from_archive`` from the dashboard, or CI ``fetch_model_pack``.
     """
-    if model_files_ok():
+    if discover_and_apply():
         return
 
     if not download:
         raise SystemExit(missing_files_message())
 
-    try:
-        from store import data_dir
-
-        dest = data_dir() / "model_pack" / f"v{read_version()}"
-    except Exception:
-        dest = config.SRC_DIR
-
+    dest = install_dest()
     print(
         f"Model missing — attempting download of pack v{read_version()}…",
         flush=True,

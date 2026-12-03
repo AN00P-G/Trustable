@@ -49,6 +49,34 @@
       </div>
     </aside>
 
+    <div class="model-gate" id="model-gate" hidden>
+      <div class="model-gate-card">
+        <img class="model-gate-logo" src="/web/icon.png" alt="" />
+        <h2 class="model-gate-title">Install model pack</h2>
+        <p class="model-gate-sub" id="model-gate-sub">
+          Trustable looks for a verified model pack on this device. If none is
+          found, choose the official <code>.tar.gz</code> — the app checks the
+          SHA256 digest and extracts it for you.
+        </p>
+        <ol class="model-gate-steps">
+          <li>
+            Download
+            <a id="model-gate-link" href="#" target="_blank" rel="noopener">the model pack release</a>
+            (<span id="model-gate-pack-name">trustable-model-….tar.gz</span>).
+          </li>
+          <li>Choose that file below — do not extract it yourself.</li>
+        </ol>
+        <label class="model-gate-file">
+          <input type="file" id="model-gate-input" accept=".tar.gz,.tgz,application/gzip" />
+          <span id="model-gate-file-label">Choose model pack…</span>
+        </label>
+        <button class="model-gate-btn" id="model-gate-install" type="button" disabled>
+          Verify &amp; install
+        </button>
+        <p class="model-gate-status" id="model-gate-status" role="status"></p>
+      </div>
+    </div>
+
     <main class="feed-wrap">
       <section class="browsers-panel" id="browsers-panel">
         <div class="browsers-head">

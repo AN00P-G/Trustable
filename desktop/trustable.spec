@@ -10,10 +10,10 @@
 #   - Linux   : dist/Trustable/Trustable
 #   - macOS   : dist/Trustable.app
 #
-# NOTE: a trained model must exist under
-# phishing_agent/src/checkpoints/best/ before building for the bundle to be
-# functional (it is copied in as data). The bundle is large because it embeds
-# PyTorch + a transformer encoder (multi-GB).
+# Model weights are NOT embedded here. Users install the pinned
+# trustable-model-v*.tar.gz from the model-v* Release via the dashboard
+# (SHA256 verify + extract). That keeps app Release zips under GitHub's
+# 2 GiB asset limit. The bundle is still large from PyTorch + transformers.
 
 import os
 
@@ -25,8 +25,8 @@ WEB = os.path.join(ROOT, "desktop", "web")
 EXT = os.path.join(ROOT, "my_extension")
 MODEL_PACK_META = os.path.join(ROOT, "model_pack")
 
-# Dashboard assets, companion extension, model_pack metadata, and the agent
-# source tree (including injected checkpoint/cache from fetch_model_pack).
+# Dashboard assets, companion extension, model_pack metadata (VERSION/SHA256),
+# and agent source — without checkpoints/cache weights.
 datas = [
     (WEB, "web"),
     (EXT, "extension"),
@@ -50,12 +50,25 @@ _SKIP_SUBSTR = (
     f"{os.sep}benchmarks{os.sep}",
 )
 
+# Trained weights — installed at runtime from the model pack Release (A+B).
+_WEIGHT_MARKERS = (
+    f"{os.sep}checkpoints{os.sep}",
+    f"{os.sep}cache{os.sep}scaler.joblib",
+    f"{os.sep}cache{os.sep}feature_background.npy",
+)
+
 
 def _keep_data_item(item) -> bool:
-    # collect_all yields (src, dest) tuples
+    # collect_all / Tree yield (src, dest) tuples
     src = item[0] if isinstance(item, (tuple, list)) else str(item)
-    src_norm = src.replace("/", os.sep).replace("\\", os.sep).lower()
-    return not any(tok in src_norm for tok in _SKIP_SUBSTR)
+    dest = item[1] if isinstance(item, (tuple, list)) and len(item) > 1 else ""
+    combined = f"{src}{os.sep}{dest}".replace("/", os.sep).replace("\\", os.sep)
+    lower = combined.lower()
+    if any(tok in lower for tok in _SKIP_SUBSTR):
+        return False
+    if any(tok.lower() in lower for tok in _WEIGHT_MARKERS):
+        return False
+    return True
 
 
 # The agent modules are imported dynamically at runtime from the bundled data

@@ -65,7 +65,7 @@ def _health_ok(timeout: float = 1.0) -> bool:
 
 
 def _start_server() -> None:
-    """Import the Flask app, warm up the model, and serve (blocking)."""
+    """Import the Flask app, optionally warm the model, and serve (blocking)."""
     src = str(_src_dir())
     if src not in sys.path:
         sys.path.insert(0, src)
@@ -73,11 +73,21 @@ def _start_server() -> None:
     import model_pack  # noqa: WPS433
     import server  # noqa: WPS433  (imports torch/transformers; heavy, lazy on purpose)
 
-    print("Ensuring model pack is present...", flush=True)
-    model_pack.ensure_model(download=False)
-    print("Loading phishing model...", flush=True)
-    server.get_explainer()
-    print(f"Model ready. Serving dashboard on {BASE_URL}", flush=True)
+    if model_pack.discover_and_apply():
+        print("Model pack detected — loading…", flush=True)
+        try:
+            server.get_explainer()
+            print(f"Model ready. Serving dashboard on {BASE_URL}", flush=True)
+        except Exception as exc:
+            print(f"Model load failed ({exc}); dashboard can reinstall.", flush=True)
+    else:
+        print(
+            "No model pack detected — open the dashboard and choose the "
+            f"trustable-model-v{model_pack.read_version()}.tar.gz file "
+            "(SHA verified + extracted automatically).",
+            flush=True,
+        )
+        print(f"Serving dashboard on {BASE_URL}", flush=True)
     server.app.run(
         host=HOST,
         port=PORT,
@@ -97,8 +107,8 @@ def _ensure_server() -> None:
     t.start()
 
 
-def _wait_for_health(max_wait: float = 600.0) -> bool:
-    """Block until /health responds (model load can take a while on first run)."""
+def _wait_for_health(max_wait: float = 120.0) -> bool:
+    """Block until /health responds (server can start without a model pack)."""
     deadline = time.time() + max_wait
     dots = 0
     while time.time() < deadline:
@@ -106,8 +116,8 @@ def _wait_for_health(max_wait: float = 600.0) -> bool:
             print("\nServer is up.", flush=True)
             return True
         dots = (dots % 3) + 1
-        print("\rWaiting for model to load" + "." * dots + "   ", end="", flush=True)
-        time.sleep(0.75)
+        print("\rWaiting for server" + "." * dots + "   ", end="", flush=True)
+        time.sleep(0.5)
     print("\nTimed out waiting for the server.", flush=True)
     return False
 

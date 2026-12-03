@@ -297,6 +297,102 @@ body {
 
 .message { font-size: 13px; color: #9ca3af; text-align: center; padding: 8px 4px; }
 
+/* ---- Model install gate ---- */
+.model-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(5, 5, 5, 0.82);
+  backdrop-filter: blur(8px);
+}
+.model-gate[hidden] { display: none; }
+.model-gate-card {
+  width: min(480px, 100%);
+  padding: 28px 26px 24px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(160deg, #121214 0%, #0a0a0c 100%);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  animation: tr-pop 0.35s ease both;
+}
+.model-gate-logo {
+  width: 48px; height: 48px; border-radius: 12px;
+  margin-bottom: 14px;
+}
+.model-gate-title {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+.model-gate-sub {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #a1a1aa;
+}
+.model-gate-sub code {
+  font-size: 12px;
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+.model-gate-steps {
+  margin: 0 0 18px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #d4d4d8;
+}
+.model-gate-steps a { color: #93c5fd; }
+.model-gate-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  font-size: 13px;
+  color: #e4e4e7;
+}
+.model-gate-file input { display: none; }
+.model-gate-btn {
+  width: 100%;
+  border: none;
+  border-radius: 12px;
+  padding: 12px 16px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0a0a0a;
+  background: #e4e4e7;
+  cursor: pointer;
+}
+.model-gate-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.model-gate-btn:not(:disabled):hover { background: #fafafa; }
+.model-gate-status {
+  min-height: 1.4em;
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #a1a1aa;
+  white-space: pre-wrap;
+}
+.model-gate-status.err { color: #f87171; }
+.model-gate-status.ok { color: #4ade80; }
+.pill-model.missing { color: #fbbf24; border-color: rgba(251, 191, 36, 0.35); }
+
 @media (max-width: 560px) {
   .tr-card { flex-direction: column; align-items: center; }
   .card-main { width: 100%; }

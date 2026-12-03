@@ -17,6 +17,10 @@ background service worker (no page-origin CORS).
 
 from __future__ import annotations
 
+import tempfile
+import threading
+from pathlib import Path
+
 import auth
 import config
 import dashboard
@@ -25,24 +29,52 @@ from explain import Explainer
 from flask import Flask, jsonify, make_response, request
 from store import get_store
 
+# Large enough for a local model-pack upload; classify has its own tighter check.
+MAX_MODEL_PACK_BYTES = 3 * 1024 * 1024 * 1024
+
 app = Flask(__name__)
 app.register_blueprint(dashboard.dash_bp)
-app.config["MAX_CONTENT_LENGTH"] = auth.MAX_CLASSIFY_BODY_BYTES
+app.config["MAX_CONTENT_LENGTH"] = MAX_MODEL_PACK_BYTES
 
-# Load the model + explainer once at startup.
+# Load the model + explainer once when first needed (or after install).
 _explainer: Explainer | None = None
+_explainer_lock = threading.Lock()
 
 # Ensure a token exists as soon as the app module loads.
 auth.get_or_create_token()
+# Prefer an already-installed pack under the OS data dir.
+model_pack.discover_and_apply()
+
+
+class ModelNotReady(RuntimeError):
+    """Raised when classify is asked to run without an installed pack."""
 
 
 def get_explainer() -> Explainer:
     global _explainer
-    if _explainer is None:
-        # Local-only: never silently download weights at runtime.
-        model_pack.ensure_model(download=False)
-        _explainer = Explainer()
-    return _explainer
+    with _explainer_lock:
+        if _explainer is None:
+            if not model_pack.discover_and_apply():
+                raise ModelNotReady(model_pack.missing_files_message())
+            _explainer = Explainer()
+        return _explainer
+
+
+def reset_explainer() -> None:
+    global _explainer
+    with _explainer_lock:
+        _explainer = None
+
+
+def _warm_model_async() -> None:
+    def _run() -> None:
+        try:
+            get_explainer()
+            print("Model warm-up complete.", flush=True)
+        except Exception as exc:
+            print(f"Model warm-up failed: {exc}", flush=True)
+
+    threading.Thread(target=_run, name="trustable-model-warm", daemon=True).start()
 
 
 @app.after_request
@@ -61,13 +93,86 @@ def add_cors_headers(response):
 @app.route("/history", methods=["OPTIONS"])
 @app.route("/events", methods=["OPTIONS"])
 @app.route("/config", methods=["OPTIONS"])
+@app.route("/model/status", methods=["OPTIONS"])
+@app.route("/model/install", methods=["OPTIONS"])
 def cors_preflight(**_kwargs):
     return make_response("", 204)
 
 
 @app.get("/health")
 def health():
-    return jsonify({"status": "ok", "model": config.MODEL_NAME})
+    ready = model_pack.discover_and_apply()
+    return jsonify(
+        {
+            "status": "ok",
+            "model": config.MODEL_NAME,
+            "model_ready": ready,
+            "model_pack_version": model_pack.read_version(),
+        }
+    )
+
+
+@app.get("/model/status")
+def model_status():
+    """Public local status used by the dashboard install gate."""
+    return jsonify(model_pack.status())
+
+
+@app.post("/model/install")
+@auth.require_token
+def model_install():
+    """Install a model pack from an uploaded .tar.gz or a local filesystem path.
+
+    The archive is SHA256-verified against the pinned digest, then extracted
+    into the OS app-data directory. The user never extracts manually.
+    """
+    archive_path: Path | None = None
+    cleanup: Path | None = None
+    force = False
+
+    if request.files.get("pack"):
+        upload = request.files["pack"]
+        name = (upload.filename or "pack.tar.gz").strip()
+        if not name.lower().endswith((".tar.gz", ".tgz")):
+            return jsonify({"error": "expected a .tar.gz model pack"}), 400
+        force = (request.form.get("force") or "").lower() in {"1", "true", "yes"}
+        tmp = tempfile.NamedTemporaryFile(prefix="trustable-pack-", suffix=".tar.gz", delete=False)
+        cleanup = Path(tmp.name)
+        try:
+            upload.save(tmp)
+        finally:
+            tmp.close()
+        archive_path = cleanup
+    else:
+        payload = request.get_json(force=True, silent=True) or {}
+        path_str = (payload.get("path") or "").strip()
+        force = bool(payload.get("force"))
+        if not path_str:
+            return jsonify(
+                {
+                    "error": "provide multipart field 'pack' or JSON {\"path\": \".../trustable-model-v….tar.gz\"}",
+                }
+            ), 400
+        archive_path = Path(path_str).expanduser()
+        if not archive_path.is_file():
+            return jsonify({"error": f"file not found: {archive_path}"}), 400
+
+    try:
+        dest = model_pack.install_from_archive(archive_path, force=force)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"install failed: {exc}"}), 500
+    finally:
+        if cleanup is not None:
+            try:
+                cleanup.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    reset_explainer()
+    _warm_model_async()
+    return jsonify({"ok": True, "install_dir": str(dest), **model_pack.status()})
 
 
 @app.get("/session")
@@ -115,6 +220,10 @@ def _override_response(url: str, ov: dict) -> dict:
 @app.post("/classify")
 @auth.require_token
 def classify():
+    content_length = request.content_length
+    if content_length is not None and content_length > auth.MAX_CLASSIFY_BODY_BYTES:
+        return jsonify({"error": "payload too large"}), 413
+
     payload = request.get_json(force=True, silent=True) or {}
     url = payload.get("url", "") or ""
     html = payload.get("html", "") or ""
@@ -177,7 +286,15 @@ def classify():
         if not auth.allow_explain(rl_key):
             return jsonify({"error": "explain rate limit exceeded"}), 429
 
-    explainer = get_explainer()
+    try:
+        explainer = get_explainer()
+    except ModelNotReady:
+        return jsonify(
+            {
+                "error": "model not installed",
+                "model": model_pack.status(),
+            }
+        ), 503
     if do_explain:
         result = explainer.explain(url, html)
     else:
@@ -264,7 +381,14 @@ def clear_cache():
 
 
 if __name__ == "__main__":
-    print("Loading phishing model...")
-    get_explainer()
-    print("Ready. Serving on http://127.0.0.1:8000")
+    if model_pack.discover_and_apply():
+        print("Loading phishing model...")
+        get_explainer()
+        print("Ready. Serving on http://127.0.0.1:8000")
+    else:
+        print(
+            "No model pack detected — install via the dashboard or "
+            "`POST /model/install`. Serving on http://127.0.0.1:8000",
+            flush=True,
+        )
     app.run(host="127.0.0.1", port=8000, debug=False, threaded=True)

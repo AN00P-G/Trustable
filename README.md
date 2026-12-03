@@ -144,7 +144,8 @@ Then in Chrome: `chrome://extensions` → Developer mode → Load unpacked →
 ### Desktop App
 
 1. Run `uv run desktop/app.py` (or a packaged build).
-2. Wait for the model to load (console shows progress).
+2. If no model pack is detected, choose the official `.tar.gz` in the dashboard
+   (SHA256 verify + extract is automatic). Otherwise wait for warm-up.
 3. Click **Launch** on a browser in the dashboard.
 4. Browse — the sticky widget scores pages; the dashboard live feed updates.
 
@@ -231,24 +232,20 @@ gh release create model-v0.1.0 \
 
 Tag convention: `model-v{VERSION}` (separate from app tags like `v0.1.0`).
 
-### 3. Build the three OS apps (CI injects the pack)
+### 3. Build the three OS apps (weights stay separate)
 
 [`.github/workflows/package.yml`](.github/workflows/package.yml) on
 **workflow_dispatch** or app tag `v*`:
 
-1. Downloads `trustable-model-v{VERSION}.tar.gz` from the `model-v{VERSION}` Release  
-2. Verifies SHA256  
-3. Extracts into `phishing_agent/src/`  
-4. Runs PyInstaller on Windows / macOS / Linux  
-5. Uploads `trustable-windows` / `trustable-macos` / `trustable-linux`  
-6. On `v*` tags, attaches those artifacts to the app GitHub Release  
+1. Confirms committed `model_pack/VERSION` + `SHA256` (for in-app verify)  
+2. Builds PyInstaller bundles **without** embedding checkpoints  
+3. Archives one zip/tarball per OS (under GitHub’s 2 GiB Release limit)  
+4. On `v*` tags, attaches those three archives to the app GitHub Release  
 
-Local build with an already-present checkpoint:
+Local build:
 
 ```bash
 uv sync --extra desktop
-# optional if weights are only on a Release:
-# uv run python scripts/fetch_model_pack.py
 uv run pyinstaller desktop/trustable.spec
 ```
 
@@ -258,11 +255,14 @@ uv run pyinstaller desktop/trustable.spec
 | macOS | `dist/Trustable.app` | `trustable-macos.zip` |
 | Linux | `dist/Trustable/Trustable` | `trustable-linux.tar.gz` |
 
-CI uploads **one archive per OS** (not the unpacked tree) to avoid Release
-upload failures from huge dependency file counts.
+### 4. End-user install (two downloads)
 
-If the app starts without bundled weights, it tries a **first-run download** of
-the same pinned pack into the OS data directory (still SHA256-verified).
+1. Download the OS app archive from the `v*` Release and unpack/run it.  
+2. Download `trustable-model-v{VERSION}.tar.gz` from the matching `model-v*` Release.  
+3. Open Trustable — it **auto-detects** an already-installed pack. If none is found, choose the `.tar.gz` in the dashboard.  
+4. The app **verifies SHA256** against the pinned digest and **extracts** into the OS app-data directory. You never extract the pack yourself.
+
+Dev/CI can still use `uv run python scripts/fetch_model_pack.py` to place weights under `phishing_agent/src/` for training or local runs.
 
 ---
 
@@ -314,7 +314,7 @@ Trustable is designed to stay **local**. Runtime defaults:
 - Sensitive API routes require header **`X-Trustable-Token`** (token file under the OS app data dir). The dashboard and extension background fetch it via loopback `GET /session`.
 - **No wildcard CORS** and **no** `Access-Control-Allow-Private-Network` — random websites cannot call the API.
 - The widget uses a **closed** Shadow DOM; content scripts never call the API directly (background proxy). **This page is safe** needs a second confirm click.
-- Model weights are **not downloaded at runtime**. Use a packaged build (CI injects the pinned pack) or place `checkpoints/best` + scaler locally. Pack integrity is checked against committed [`model_pack/SHA256`](model_pack/SHA256).
+- Model weights are **not downloaded at runtime**. Install the pinned `.tar.gz` from the `model-v*` Release via the dashboard (auto-detect, else file picker → SHA256 verify → extract), or place `checkpoints/best` + scaler locally / use `fetch_model_pack.py` for development. Pack integrity is checked against committed [`model_pack/SHA256`](model_pack/SHA256).
 - Browser Launch uses Chromium `--load-extension` with an **unsigned** companion extension in a Trustable profile — treat that profile as trusted software you control.
 - `joblib` scaler loading remains a pickle-shaped format; only load packs you built or verified.
 

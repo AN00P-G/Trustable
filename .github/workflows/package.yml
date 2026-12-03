@@ -1,23 +1,14 @@
 name: Package desktop (Windows / macOS / Linux)
 
-# Builds three OS artifacts with a pinned, hashed model pack injected.
-# Prerequisites: GitHub Release tag `model-v{VERSION}` with
-#   trustable-model-v{VERSION}.tar.gz
-# Digest must match committed model_pack/SHA256.
+# Builds three OS app archives WITHOUT embedding model weights (keeps assets
+# under GitHub's 2 GiB Release limit). Users install the pinned pack from the
+# separate `model-v{VERSION}` Release via the dashboard (auto-detect, else
+# choose the .tar.gz — app verifies SHA256 + extracts).
 #
 # Each OS job zips the build into a single archive so the Release upload does
 # not hit EMFILE from hundreds of thousands of unpacked dependency files.
 on:
   workflow_dispatch:
-    inputs:
-      model_pack_version:
-        description: "Model pack version (model_pack/VERSION)"
-        required: false
-        default: ""
-      model_pack_url:
-        description: "Optional override URL (must be under this repo's Releases)"
-        required: false
-        default: ""
   push:
     tags:
       - "v*"
@@ -58,30 +49,17 @@ jobs:
       - name: Install project + desktop extra
         run: uv sync --locked --extra desktop
 
-      - name: Resolve model pack version
-        id: model
+      - name: Confirm pinned model-pack metadata (no weights embedded)
         shell: bash
         run: |
-          if [ -n "${{ github.event.inputs.model_pack_version }}" ]; then
-            VER="${{ github.event.inputs.model_pack_version }}"
-          else
-            VER="$(tr -d '[:space:]' < model_pack/VERSION)"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "Using model pack version: $VER"
+          test -f model_pack/VERSION
           test -f model_pack/SHA256
-
-      - name: Fetch + verify model pack
-        shell: bash
-        env:
-          TRUSTABLE_MODEL_PACK_VERSION: ${{ steps.model.outputs.version }}
-          TRUSTABLE_MODEL_PACK_URL: ${{ github.event.inputs.model_pack_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          uv run python scripts/fetch_model_pack.py --require --force
-          test -f phishing_agent/src/checkpoints/best/model.pt
-          test -f phishing_agent/src/cache/scaler.joblib
-          test -f phishing_agent/src/cache/feature_background.npy
+          echo "Expected pack: trustable-model-v$(tr -d '[:space:]' < model_pack/VERSION).tar.gz"
+          echo "Pinned SHA256: $(tr -d '[:space:]' < model_pack/SHA256 | cut -c1-16)…"
+          # Ensure we do not accidentally ship local checkpoints in phishing_src.
+          rm -rf phishing_agent/src/checkpoints/best
+          rm -f phishing_agent/src/cache/scaler.joblib \
+                phishing_agent/src/cache/feature_background.npy
 
       - name: Build desktop bundle
         run: uv run pyinstaller --noconfirm desktop/trustable.spec

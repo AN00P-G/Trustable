@@ -173,6 +173,17 @@ def test_auth_and_launch_validation() -> None:
         health = client.get("/health", headers={"Origin": "https://evil.example"})
         assert health.headers.get("Access-Control-Allow-Origin") != "*"
         assert "Access-Control-Allow-Private-Network" not in health.headers
+        body = health.get_json() or {}
+        assert "model_ready" in body
+
+        status = client.get("/model/status")
+        assert status.status_code == 200
+        st = status.get_json() or {}
+        assert "ready" in st and "expected_sha256" in st
+
+        # Install without a file / path is a 400 (auth still required).
+        bad = client.post("/model/install", headers={auth.TOKEN_HEADER: token})
+        assert bad.status_code == 400, bad.status_code
 
     print("[ok] auth + launch validation")
 

@@ -487,11 +487,119 @@
     });
   }
 
+  // ---------------------------------------------------------- model install
+  const modelGate = document.getElementById("model-gate");
+  const modelGateSub = document.getElementById("model-gate-sub");
+  const modelGateLink = document.getElementById("model-gate-link");
+  const modelGatePackName = document.getElementById("model-gate-pack-name");
+  const modelGateInput = document.getElementById("model-gate-input");
+  const modelGateFileLabel = document.getElementById("model-gate-file-label");
+  const modelGateInstall = document.getElementById("model-gate-install");
+  const modelGateStatus = document.getElementById("model-gate-status");
+  const pillModel = document.getElementById("pill-model");
+  let selectedPackFile = null;
+  let modelReady = false;
+
+  function setModelGateStatus(text, cls) {
+    modelGateStatus.textContent = text || "";
+    modelGateStatus.classList.remove("err", "ok");
+    if (cls) modelGateStatus.classList.add(cls);
+  }
+
+  function showModelGate(status) {
+    modelGate.hidden = false;
+    if (status.pack_name) modelGatePackName.textContent = status.pack_name;
+    if (status.release_url) {
+      modelGateLink.href = status.release_url;
+      modelGateLink.textContent = `model-v${status.version || ""} release`;
+    }
+    if (status.expected_sha256) {
+      modelGateSub.innerHTML =
+        `Trustable looks for pack <code>v${escapeHtml(String(status.version || ""))}</code> ` +
+        `on this device. Choose the official <code>.tar.gz</code> — the app checks ` +
+        `SHA256 <code>${escapeHtml(String(status.expected_sha256).slice(0, 12))}…</code> ` +
+        `and extracts it for you.`;
+    }
+    pillModel.classList.add("missing");
+    if (modelNameEl) modelNameEl.textContent = "model missing";
+  }
+
+  function hideModelGate() {
+    modelGate.hidden = true;
+    pillModel.classList.remove("missing");
+  }
+
+  async function refreshModelStatus() {
+    const resp = await fetch("/model/status", { cache: "no-store" });
+    if (!resp.ok) throw new Error("model status " + resp.status);
+    const status = await resp.json();
+    modelReady = !!status.ready;
+    if (modelReady) {
+      hideModelGate();
+      if (modelNameEl) {
+        modelNameEl.textContent = status.version
+          ? `model v${status.version}`
+          : "model ready";
+      }
+    } else {
+      showModelGate(status);
+    }
+    return status;
+  }
+
+  modelGateInput.addEventListener("change", () => {
+    selectedPackFile = modelGateInput.files && modelGateInput.files[0] ? modelGateInput.files[0] : null;
+    modelGateFileLabel.textContent = selectedPackFile
+      ? selectedPackFile.name
+      : "Choose model pack…";
+    modelGateInstall.disabled = !selectedPackFile;
+    setModelGateStatus("");
+  });
+
+  modelGateInstall.addEventListener("click", async () => {
+    if (!selectedPackFile) return;
+    modelGateInstall.disabled = true;
+    setModelGateStatus("Verifying SHA256 and extracting… this can take a minute.");
+    try {
+      const form = new FormData();
+      form.append("pack", selectedPackFile, selectedPackFile.name);
+      const resp = await apiFetch("/model/install", { method: "POST", body: form });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.error || `install failed (${resp.status})`);
+      }
+      setModelGateStatus("Installed. Loading model into memory…", "ok");
+      // Poll until ready (warm-up thread).
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const st = await refreshModelStatus();
+        if (st.ready) {
+          setModelGateStatus("Model ready.", "ok");
+          return;
+        }
+      }
+      setModelGateStatus("Installed, but model warm-up is still running. You can use the app shortly.", "ok");
+      hideModelGate();
+    } catch (err) {
+      setModelGateStatus(String(err.message || err), "err");
+      modelGateInstall.disabled = !selectedPackFile;
+    }
+  });
+
   // --------------------------------------------------------------- boot
-  loadSettingsPanel();
-  loadBrowsers();
-  connectSSE();
-  setTimeout(() => {
-    if (sse && sse.readyState !== 1 && !pollTimer) startPolling();
-  }, 4000);
+  (async () => {
+    try {
+      await ensureToken();
+      await refreshModelStatus();
+    } catch (err) {
+      setPill(pillServer, "bad", "Server error");
+      console.warn("model status", err);
+    }
+    loadSettingsPanel();
+    loadBrowsers();
+    connectSSE();
+    setTimeout(() => {
+      if (sse && sse.readyState !== 1 && !pollTimer) startPolling();
+    }, 4000);
+  })();
 })();
